@@ -3104,9 +3104,11 @@
       const [tvChannel, setTvChannelRaw] = useState(() => { try { return Number(localStorage.getItem("vina_tv_ch")) || 0; } catch (e) { return 0; } });
       const setTvChannel = (v) => { setTvChannelRaw(v); try { localStorage.setItem("vina_tv_ch", String(v)); } catch (e) {} };
       const [editingTx, setEditingTx] = useState(null);
-      // Bảng sửa giao dịch: hạng mục / nguồn tiền gập lại, bấm mới mở danh sách dọc
+      // Bảng sửa giao dịch & bảng xác nhận quét giao dịch: hạng mục / nguồn tiền gập lại, bấm mới mở danh sách dọc
       const [edPick, setEdPick] = useState({ open: null, cat: null, bank: null });
       useEffect(() => { setEdPick({ open: null, cat: null, bank: null }); }, [editingTx && editingTx.id]);
+      const [draftPick, setDraftPick] = useState({ open: null, cat: null, bank: null });
+      useEffect(() => { setDraftPick({ open: null, cat: null, bank: null }); }, [maiDraft]);
       const [isOcrScanning, setIsOcrScanning] = useState(false);
       const ocrFileInputRef = React.useRef(null);
       const [isOwnedAssetsExpanded, setIsOwnedAssetsExpanded] = useState(false);
@@ -3311,9 +3313,11 @@
             bankName = (targetAcc && targetAcc.name) || "Tiền mặt";
           }
         }
+        const resolvedCatId = (draft.categoryId && cats.some(c => c && c.id === draft.categoryId)) ? draft.categoryId : resolveCatId(category, cats);
         const tx = {
           id: Date.now() * 1000 + Math.floor(Math.random() * 1000),
           type, amount, category, bankName,
+          ...(resolvedCatId ? { categoryId: resolvedCatId } : {}),
           ...(bankId != null ? { bankId } : {}),
           note: (draft.note || "").slice(0, 140),
           date: draft.date || new Date().toISOString(),
@@ -3402,9 +3406,11 @@
             matchedOnce = true;
             return { ...a, balance: (Number(a.balance) || 0) + eff };
           });
+          const resolvedCatId = (draft.categoryId && cats.some(c => c && c.id === draft.categoryId)) ? draft.categoryId : resolveCatId(category, cats);
           const tx = {
             id: nowBase * 1000 + idx * 10 + Math.floor(Math.random() * 10),
             type, amount, category, bankName,
+            ...(resolvedCatId ? { categoryId: resolvedCatId } : {}),
             ...(bankId != null ? { bankId } : {}),
             note: (draft.note || "").slice(0, 140),
             date: draft.date || new Date(nowBase + idx).toISOString(),
@@ -3813,13 +3819,16 @@
         const fallbackAcc = accs[0] || null;
         return (rawList || []).map((d, idx) => {
           const acc = resolveAccount(accs, d) || maiMatchAccount(d, accs) || (!d.bank ? fallbackAcc : null);
+          const resolvedCat = maiResolveCategory(d.category, d.type, cats);
+          const resolvedCatId = (d.categoryId && cats.some(c => c && c.id === d.categoryId)) ? d.categoryId : resolveCatId(resolvedCat, cats);
           return {
             ...d,
             _bid: d._bid || `bd_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
             selected: d.selected !== false,
             type: d.type === "INCOME" ? "INCOME" : "EXPENSE",
             amount: Math.round(Number(d.amount) || 0),
-            category: maiResolveCategory(d.category, d.type, cats),
+            category: resolvedCat,
+            categoryId: resolvedCatId || null,
             bankId: acc ? acc.id : (d.bankId != null ? d.bankId : null),
             bankName: acc ? acc.name : (d.bankName || d.bank || (fallbackAcc ? fallbackAcc.name : "Tiền mặt")),
             isCredit: acc ? isCreditAcc(acc) : !!d.isCredit,
@@ -5639,37 +5648,24 @@
             return;
           }
           const single = parseOcrTextFallback(text, file.name, 0, 1);
-          const amount = single ? single.amount : 0;
-          const type = single ? single.type : "EXPENSE";
-          const note = single ? single.note : "";
-          const form = document.getElementById("addTxForm");
-          if (form) {
-            if (form.type) form.type.value = type;
-            const radios = form.querySelectorAll('input[name="type"]');
-            radios.forEach(r => r.checked = (r.value === type));
-            if (single && single.date) {
-              const sd = new Date(single.date);
-              if (form.date) form.date.value = `${sd.getFullYear()}-${pad2(sd.getMonth()+1)}-${pad2(sd.getDate())}`;
-              if (form.time) form.time.value = `${pad2(sd.getHours())}:${pad2(sd.getMinutes())}`;
-            }
-            if (form.amount) {
-              form.amount.value = amount ? amount.toString() : "";
-              const visibleAmountInput = document.getElementById("amountVisibleInput");
-              if (visibleAmountInput) {
-                visibleAmountInput.value = amount ? new Intl.NumberFormat('en-US').format(amount) : "";
-                const tracker = visibleAmountInput._valueTracker;
-                if (tracker) tracker.setValue("");
-                visibleAmountInput.dispatchEvent(new Event('input', { bubbles: true }));
-              }
-            }
-            if (form.note) {
-              form.note.value = note || "Quét từ ảnh chụp";
-              const tracker = form.note._valueTracker;
-              if (tracker) tracker.setValue("");
-              form.note.dispatchEvent(new Event('input', { bubbles: true }));
-            }
+          if (single && single.amount > 0) {
+            setIsAddTxModalOpen(false);
+            const defAcc = accounts[0] || null;
+            const resolvedCat = maiResolveCategory(single.category, single.type, categories);
+            setMaiDraft({
+              ...single,
+              category: resolvedCat,
+              categoryId: resolveCatId(resolvedCat, categories),
+              bankId: defAcc ? defAcc.id : null,
+              bankName: defAcc ? defAcc.name : null,
+              isCredit: defAcc ? isCreditAcc(defAcc) : false,
+              source: "image",
+              inboxId: null
+            });
+            showToast("Đã đọc xong ảnh, anh kiểm tra lại nhé!", "success");
+          } else {
+            showToast("Chưa đọc được số tiền hợp lệ từ ảnh này", "error");
           }
-          showToast("Đã trích xuất dữ liệu từ ảnh!", "success");
         } catch (err) {
           console.error(err);
           showToast("Lỗi phân tích: " + err.message, "error");
@@ -7546,133 +7542,173 @@
             </div>
           ) : null}
 
-          {/* MAI – XÁC NHẬN / SỬA TRƯỚC KHI GHI */}
-          <Presence show={!!maiDraft}>{maiDraft && (
-            <div className="fixed inset-0 modal-backdrop z-50 flex items-end md:items-center justify-center p-2 sm:p-4" onClick={() => setMaiDraft(null)}>
-              <form key={`${maiDraft.inboxId || maiDraft.raw || "draft"}_${maiDraft.bankId || ""}`} onClick={e => e.stopPropagation()} onSubmit={e => {
-                  e.preventDefault();
-                  const f = e.target;
-                  const sel = parseBankSelection(f.bankSelect ? f.bankSelect.value : "");
-                  const draft = {
-                    ...maiDraft,
-                    type: f.type.value,
-                    amount: Number(f.amount.value) || 0,
-                    ...catFromPick(f.category && f.category.value, maiDraft),
-                    bankId: sel.bankId,
-                    bankName: sel.bankName || null,
-                    isCredit: sel.account ? isCreditAcc(sel.account) : maiDraft.isCredit,
-                    note: f.note.value
-                  };
-                  draft.categoryEdited = draft.category !== maiDraft.category;
-                  draft.noteEdited = draft.note !== (maiDraft.note || "");
-                  draft.typeEdited = draft.type !== maiDraft.type;
-                  draft.edited = draft.amount !== maiDraft.amount || draft.type !== maiDraft.type || ((maiDraft.bankId != null || maiDraft.bankName) && (draft.bankId !== maiDraft.bankId || draft.bankName !== maiDraft.bankName));
-                  if ((f.date && f.date.value) || (f.time && f.time.value)) {
-                    const old = new Date(maiDraft.date || Date.now());
-                    const [y, m, d] = (f.date && f.date.value) ? f.date.value.split("-").map(Number) : [old.getFullYear(), old.getMonth() + 1, old.getDate()];
-                    const [hh, mm] = (f.time && f.time.value) ? f.time.value.split(":").map(Number) : [old.getHours(), old.getMinutes()];
-                    draft.date = new Date(y, m - 1, d, isNaN(hh) ? old.getHours() : hh, isNaN(mm) ? old.getMinutes() : mm).toISOString();
-                  }
-                  const tx = maiCommit(draft);
-                  if (tx) { if (maiDraft.inboxId) setMaiInbox(prev => prev.filter(x => x.inboxId !== maiDraft.inboxId)); setMaiDraft(null); }
-                }}
-                className="console-bezel modal-sheet w-full md:max-w-md max-h-[92vh] overflow-hidden flex flex-col">
-                <div className="console-top-strip px-3.5 py-1.5 flex items-center justify-between shrink-0">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-2 h-2 rounded-sm bg-[#72E6BA] px-led shrink-0" />
-                    <span className="font-pixel text-[14px] uppercase tracking-wider truncate">MAI · XÁC NHẬN GHI SỔ</span>
-                  </div>
-                  <button type="button" onClick={() => setMaiDraft(null)} aria-label="Đóng" className="console-key shrink-0">✕</button>
-                </div>
-                <div className="h-1 retro-stripes-h shrink-0" />
-                <div className="p-3.5 overflow-y-auto no-scrollbar space-y-2.5">
-                  <div className="flex items-center gap-2.5">
-                    <MaiAvatar size={36} animated />
-                    <div className="flex-1 min-w-0">
-                      <p className="font-display text-xl text-theme-textPrimary leading-tight truncate">Hiểu thế này, đúng không anh?</p>
-                      {maiDraft.confidence != null && <p className="text-[13px] font-semibold text-theme-textSecondary truncate">Chắc chắn {Math.round(maiDraft.confidence * 100)}%{maiDraft.balance != null ? ` · Sau GD ${formatVND(maiDraft.balance)}` : ""}</p>}
+          <input type="file" accept="image/*" multiple ref={ocrFileInputRef} onChange={handleScanBill} className="hidden" />
+
+          {/* QUÉT / XÁC NHẬN GIAO DỊCH (đồng bộ 100% giao diện với Bảng Ghi & Sửa giao dịch: hạng mục 2 tầng, ví gập) */}
+          <Presence show={!!maiDraft}>{maiDraft && (() => {
+            const curCatId = draftPick.cat || (maiDraft.categoryId && catById[maiDraft.categoryId] ? maiDraft.categoryId : resolveCatId(maiDraft.category, categories));
+            const pcat = curCatId ? catById[curCatId] : null;
+            const catDisp = pcat ? catLabel(pcat) : (maiDraft.category || "");
+            const matched = resolveAccount(accounts, maiDraft);
+            const defaultBankVal = matched ? String(matched.id) : (maiDraft.bank ? "__new_bank__" : (maiDraft.bankName ? `legacy:${maiDraft.bankName}` : (accounts[0] ? String(accounts[0].id) : "")));
+            const curBankVal = draftPick.bank != null ? draftPick.bank : defaultBankVal;
+            const curAcc = accounts.find(a => String(a.id) === curBankVal);
+            const bankDispName = curAcc ? curAcc.name : (curBankVal === "__new_bank__" && maiDraft.bank ? maiDraft.bank : (maiDraft.bankName || "Tiền mặt"));
+            const bankDispLabel = curAcc ? formatAccountLabel(curAcc) : (curBankVal === "__new_bank__" && maiDraft.bank ? `+ Tạo ví “${maiDraft.bank}”` : (maiDraft.bankName ? `${maiDraft.bankName} (ví cũ)` : "Chọn ví"));
+            const dInit = new Date(maiDraft.date || Date.now());
+            return (
+              <div className="fixed inset-0 modal-backdrop z-50 flex items-end sm:items-center justify-center p-2 sm:p-4" onClick={() => setMaiDraft(null)}>
+                <div onClick={e => e.stopPropagation()} className="console-bezel modal-sheet w-full max-w-md max-h-[93vh] overflow-hidden flex flex-col">
+                  <div className="console-top-strip px-3.5 py-1.5 flex items-center justify-between shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-sm bg-[#72E6BA] px-led shrink-0" />
+                      <span className="font-pixel text-[14px] uppercase tracking-wider truncate">
+                        {maiDraft.source === "image" ? "QUÉT GIAO DỊCH" : "XÁC NHẬN GHI GIAO DỊCH"}
+                      </span>
                     </div>
+                    <button type="button" onClick={() => setMaiDraft(null)} aria-label="Đóng" className="console-key shrink-0">✕</button>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {[["EXPENSE", "Chi tiền", "arrow-up-right"], ["INCOME", "Thu tiền", "arrow-down-left"]].map(([v, l, ic]) => (
-                      <label key={v} className="cursor-pointer">
-                        <input type="radio" name="type" value={v} defaultChecked={maiDraft.type === v} className="peer sr-only" />
-                        <span className={`flex items-center justify-center gap-1 py-2 px-2 rounded-lg border-2 border-theme-border bg-theme-background font-bold text-xs text-theme-textSecondary peer-checked:border-[var(--ink)] peer-checked:shadow-[inset_0_-3px_0_rgba(74,51,80,.22)] ${v === "INCOME" ? "peer-checked:bg-[var(--income)] peer-checked:text-[var(--on-income)]" : "peer-checked:bg-[var(--expense)] peer-checked:text-[var(--on-expense)]"}`}><Icon name={ic} className="w-3.5 h-3.5" /> {l}</span>
+                  <div className="h-1 retro-stripes-h shrink-0" />
+                  <form key={`${maiDraft.inboxId || maiDraft.raw || "draft"}_${maiDraft.bankId || ""}`} onSubmit={e => {
+                      e.preventDefault();
+                      const f = e.target;
+                      if (!(f.category && f.category.value) && !maiDraft.category) {
+                        showToast("Chọn hạng mục trước đã", "error");
+                        setDraftPick(p => ({ ...p, open: "cat" }));
+                        return;
+                      }
+                      const rawBank = f.bankSelect ? f.bankSelect.value : "";
+                      const sel = rawBank === "__new_bank__" ? { bankId: null, bankName: null, account: null } : parseBankSelection(rawBank);
+                      const draft = {
+                        ...maiDraft,
+                        type: f.type.value,
+                        amount: Number(f.amount.value) || 0,
+                        ...catFromPick(f.category && f.category.value, maiDraft),
+                        bankId: sel.bankId,
+                        bankName: sel.bankName || null,
+                        isCredit: sel.account ? isCreditAcc(sel.account) : maiDraft.isCredit,
+                        note: f.note.value
+                      };
+                      draft.categoryEdited = draft.category !== maiDraft.category;
+                      draft.noteEdited = draft.note !== (maiDraft.note || "");
+                      draft.typeEdited = draft.type !== maiDraft.type;
+                      draft.edited = draft.amount !== maiDraft.amount || draft.type !== maiDraft.type || ((maiDraft.bankId != null || maiDraft.bankName) && (draft.bankId !== maiDraft.bankId || draft.bankName !== maiDraft.bankName));
+                      if ((f.date && f.date.value) || (f.time && f.time.value)) {
+                        const old = new Date(maiDraft.date || Date.now());
+                        const [y, m, d] = (f.date && f.date.value) ? f.date.value.split("-").map(Number) : [old.getFullYear(), old.getMonth() + 1, old.getDate()];
+                        const [hh, mm] = (f.time && f.time.value) ? f.time.value.split(":").map(Number) : [old.getHours(), old.getMinutes()];
+                        draft.date = new Date(y, m - 1, d, isNaN(hh) ? old.getHours() : hh, isNaN(mm) ? old.getMinutes() : mm).toISOString();
+                      }
+                      const tx = maiCommit(draft);
+                      if (tx) { if (maiDraft.inboxId) setMaiInbox(prev => prev.filter(x => x.inboxId !== maiDraft.inboxId)); setMaiDraft(null); }
+                    }}
+                    className="p-3 sm:p-3.5 space-y-2.5 overflow-y-auto no-scrollbar">
+
+                    {(maiDraft.confidence != null || maiDraft.imgLabel || maiDraft.balance != null) && (
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border-2 border-dashed border-theme-border bg-theme-background text-xs">
+                        <MaiAvatar size={24} animated />
+                        <span className="font-semibold text-theme-textSecondary truncate flex-1">
+                          {maiDraft.imgLabel ? `${maiDraft.imgLabel} · ` : ""}
+                          {maiDraft.confidence != null ? `Độ tin cậy ${Math.round(maiDraft.confidence * 100)}%` : "Đã trích xuất tự động"}
+                          {maiDraft.balance != null ? ` · Sau GD ${formatVND(maiDraft.balance)}` : ""}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-[1fr_1fr] gap-1.5 items-center">
+                      <label className="cursor-pointer">
+                        <input type="radio" name="type" value="EXPENSE" defaultChecked={maiDraft.type !== "INCOME"} className="sr-only peer" />
+                        <span className="flex items-center justify-center gap-1 py-2 px-2 rounded-lg border-2 border-theme-border bg-theme-background font-bold text-xs text-theme-textSecondary peer-checked:border-[var(--ink)] peer-checked:bg-[var(--expense)] peer-checked:text-[var(--on-expense)] peer-checked:shadow-[inset_0_-3px_0_rgba(74,51,80,.22)] transition-all whitespace-nowrap"><Icon name="btn-expense" className="w-3.5 h-3.5" /> Chi tiền</span>
                       </label>
-                    ))}
-                  </div>
-                  <div className="grid grid-cols-[1fr_auto] gap-1.5 items-center">
-                    <input name="date" type="date" defaultValue={(() => { const d = new Date(maiDraft.date || Date.now()); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; })()} className="w-full bg-theme-background border-2 border-theme-border rounded-lg py-1.5 px-2.5 text-xs font-bold text-theme-textPrimary" />
-                    <input name="time" type="time" defaultValue={(() => { const d = new Date(maiDraft.date || Date.now()); return `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`; })()} className="w-[104px] bg-theme-background border-2 border-theme-border rounded-lg py-1.5 px-2 text-xs font-bold text-theme-textPrimary" />
-                  </div>
-                  <div className="console-lcd px-3 py-2 bg-theme-background">
-                    <label className="font-pixel text-[14px] text-theme-textSecondary uppercase tracking-wider block">Số tiền</label>
-                    <CurrencyInput name="amount" defaultValue={maiDraft.amount} required={true} className="w-full bg-transparent border-0 p-0 font-display text-2xl text-theme-textPrimary tabular focus:outline-none focus:ring-0 focus:shadow-none" />
-                  </div>
-
-                  {/* Chọn Hạng mục đồng bộ UI App */}
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between items-center">
-                      <label className="font-pixel text-[14px] text-theme-textSecondary uppercase tracking-wider">Hạng mục</label>
-                      <span className="text-[12px] font-bold px-1.5 py-0.5 rounded bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] border border-[var(--ink)]">{maiDraft.category}</span>
+                      <label className="cursor-pointer">
+                        <input type="radio" name="type" value="INCOME" defaultChecked={maiDraft.type === "INCOME"} className="sr-only peer" />
+                        <span className="flex items-center justify-center gap-1 py-2 px-2 rounded-lg border-2 border-theme-border bg-theme-background font-bold text-xs text-theme-textSecondary peer-checked:border-[var(--ink)] peer-checked:bg-[var(--income)] peer-checked:text-[var(--on-income)] peer-checked:shadow-[inset_0_-3px_0_rgba(74,51,80,.22)] transition-all whitespace-nowrap"><Icon name="btn-income" className="w-3.5 h-3.5" /> Thu tiền</span>
+                      </label>
                     </div>
-                    <CategoryParentFilterBar parentCategories={parentCategories} selectedParent={txParentFilter} onSelectParent={setTxParentFilter} />
-                    <div className="grid grid-cols-3 gap-1.5 max-h-[116px] overflow-y-auto no-scrollbar p-1.5 border-2 border-theme-border rounded-lg bg-theme-background">
-                      {filteredCategoriesForTx.map((c, i) => (
-                        <label key={c.id || `md_cat_${c.name}_${i}`} className="cursor-pointer">
-                          <input type="radio" name="category" value={c.id} defaultChecked={maiDraft.categoryId ? (maiDraft.categoryId === c.id || c.id === `p_choice_${maiDraft.categoryId}`) : maiDraft.category === c.name}
-                            onChange={() => setMaiDraft(prev => prev ? { ...prev, ...catFromPick(c.id) } : prev)} className="peer sr-only" />
-                          <div className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg border-2 border-theme-border bg-theme-surface text-theme-textPrimary peer-checked:border-[var(--ink)] peer-checked:bg-[var(--accent)] peer-checked:text-[var(--on-accent,#4A2B18)] peer-checked:shadow-[inset_0_-3px_0_rgba(74,51,80,.22)] transition-all">
-                            <Icon name={c.icon || "tag"} className="w-4 h-4 shrink-0" />
-                            <span className="text-[13px] font-bold truncate">{catLabel(c)}</span>
-                          </div>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
 
-                  {/* Chọn Nguồn tiền / Ví đồng bộ UI App */}
-                  <div className="space-y-1.5">
-                    <label className="font-pixel text-[14px] text-theme-textSecondary uppercase tracking-wider block">Nguồn tiền / Ví</label>
-                    {(() => {
-                      const matched = resolveAccount(accounts, maiDraft);
-                      const defaultVal = matched ? String(matched.id) : (maiDraft.bank ? "" : (maiDraft.bankName ? `legacy:${maiDraft.bankName}` : (accounts[0] ? String(accounts[0].id) : "")));
-                      return (
-                        <div className="flex gap-1.5 overflow-x-auto no-scrollbar p-1 border-2 border-theme-border rounded-lg bg-theme-background">
-                          {!matched && maiDraft.bank && (
-                            <label className="cursor-pointer shrink-0">
-                              <input type="radio" name="bankSelect" value="" defaultChecked={defaultVal === ""} className="peer sr-only" />
-                              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border-2 border-theme-border bg-theme-surface text-theme-textPrimary peer-checked:border-[var(--ink)] peer-checked:bg-[var(--accent)] peer-checked:text-[var(--on-accent,#4A2B18)] peer-checked:shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]">
-                                <Icon name="btn-plus" className="w-4 h-4 shrink-0" />
-                                <span className="text-xs font-bold whitespace-nowrap">Tạo ví “{maiDraft.bank}”</span>
-                              </div>
-                            </label>
+                    <div className="grid grid-cols-[1fr_auto] gap-1.5 items-center">
+                      <input name="date" type="date" defaultValue={`${dInit.getFullYear()}-${pad2(dInit.getMonth()+1)}-${pad2(dInit.getDate())}`} className="w-full bg-theme-background border-2 border-theme-border rounded-lg py-1.5 px-2.5 text-theme-textPrimary text-xs font-bold" />
+                      <input name="time" type="time" defaultValue={`${pad2(dInit.getHours())}:${pad2(dInit.getMinutes())}`} className="w-[104px] bg-theme-background border-2 border-theme-border rounded-lg py-1.5 px-2 text-theme-textPrimary text-xs font-bold" />
+                    </div>
+
+                    <div className="console-lcd px-3 py-1.5 bg-theme-background">
+                      <div className="flex items-center justify-between gap-2 mb-0.5">
+                        <label className="font-pixel text-[14px] text-theme-textSecondary uppercase tracking-wider">Số tiền (VNĐ)</label>
+                        <button
+                          type="button"
+                          onClick={() => ocrFileInputRef.current && ocrFileInputRef.current.click()}
+                          disabled={isOcrScanning}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] border-[1.5px] border-[var(--ink)] shadow-[inset_0_-2px_0_rgba(74,51,80,.22)] text-[13px] font-bold active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:opacity-60">
+                          {isOcrScanning ? (
+                            <><Icon name="btn-loader" anim="spin" className="w-3.5 h-3.5" /> {gemImgBusy ? "Đọc ảnh…" : "Đang quét…"}</>
+                          ) : (
+                            <><Icon name="btn-scan" className="w-3.5 h-3.5" /> Quét ảnh khác</>
                           )}
-                          {accounts.map(a => (
-                            <label key={a.id} className="cursor-pointer shrink-0">
-                              <input type="radio" name="bankSelect" value={String(a.id)} defaultChecked={defaultVal === String(a.id)} className="peer sr-only" />
-                              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border-2 border-theme-border bg-theme-surface text-theme-textPrimary peer-checked:border-[var(--ink)] peer-checked:bg-[var(--accent)] peer-checked:text-[var(--on-accent,#4A2B18)] peer-checked:shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]">
+                        </button>
+                      </div>
+                      <CurrencyInput name="amount" defaultValue={maiDraft.amount} placeholder="0" required={true} className="w-full bg-transparent border-0 p-0 text-theme-textPrimary font-display text-2xl tabular focus:outline-none focus:ring-0 focus:shadow-none" />
+                    </div>
+
+                    {/* Hạng mục: nút gập .ed-fold + hộp 2 tầng CategoryTree (đồng bộ 100% bảng Ghi & Sửa) */}
+                    <div className="space-y-1.5">
+                      <label className="font-pixel text-[14px] text-theme-textSecondary uppercase tracking-wider block">Hạng mục</label>
+                      <input type="hidden" name="category" value={curCatId || ""} />
+                      <button type="button" className={`ed-fold ${draftPick.open === "cat" ? "on" : ""}`} onClick={() => { buzz(8); setDraftPick(p => ({ ...p, open: p.open === "cat" ? null : "cat" })); }}>
+                        <Icon name={pcat ? (pcat.icon || "tag") : (catDisp ? getIconForCategoryName(catDisp) : "btn-tag")} className="w-7 h-7 shrink-0" />
+                        <span className={`flex-1 min-w-0 truncate ${catDisp ? "" : "opacity-60"}`}>{catDisp || "Chọn hạng mục…"}</span>
+                        <span className="font-pixel shrink-0" aria-hidden="true">{draftPick.open === "cat" ? "▲" : "▼"}</span>
+                      </button>
+                      {draftPick.open === "cat" && (
+                        <CategoryTree parents={parentCategories} childrenOf={(pn) => categories.filter(c => c && !c.isParent && (c.parent ? c.parent === pn : categoryParentMap[c.name] === pn))}
+                          valueId={curCatId} onPick={(id) => { buzz(10); setDraftPick(p => ({ ...p, cat: id, open: null })); }} />
+                      )}
+                    </div>
+
+                    {/* Ví / TK (Nguồn tiền): nút gập .ed-fold + danh sách dọc (đồng bộ 100% bảng Ghi & Sửa) */}
+                    <div className="grid grid-cols-1 gap-2">
+                      <div className="space-y-1">
+                        <span className="font-pixel text-[14px] text-theme-textSecondary uppercase block">Ví / TK (Nguồn tiền)</span>
+                        <input type="hidden" name="bankSelect" value={curBankVal} />
+                        <button type="button" className={`ed-fold ${draftPick.open === "bank" ? "on" : ""}`} onClick={() => { buzz(8); setDraftPick(p => ({ ...p, open: p.open === "bank" ? null : "bank" })); }}>
+                          <BankBadge name={bankDispName} size={22} />
+                          <span className="flex-1 min-w-0 truncate">{bankDispLabel}</span>
+                          <span className="font-pixel shrink-0" aria-hidden="true">{draftPick.open === "bank" ? "▲" : "▼"}</span>
+                        </button>
+                        {draftPick.open === "bank" && (
+                          <div className="flex flex-col gap-1.5 max-h-[230px] overflow-y-auto no-scrollbar p-1.5 border-2 border-theme-border rounded-lg bg-theme-background">
+                            {!matched && maiDraft.bank && (
+                              <button type="button" onClick={() => { buzz(10); setDraftPick(p => ({ ...p, bank: "__new_bank__", open: null })); }}
+                                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border-2 text-left transition-all ${curBankVal === "__new_bank__" ? "border-[var(--ink)] bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]" : "border-theme-border bg-theme-surface text-theme-textPrimary"}`}>
+                                <Icon name="btn-plus" className="w-4 h-4 shrink-0" />
+                                <span className="text-[13px] font-bold min-w-0 truncate">+ Tạo ví mới “{maiDraft.bank}”</span>
+                              </button>
+                            )}
+                            {accounts.map(a => (
+                              <button key={a.id} type="button" onClick={() => { buzz(10); setDraftPick(p => ({ ...p, bank: String(a.id), open: null })); }}
+                                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border-2 text-left transition-all ${String(a.id) === curBankVal ? "border-[var(--ink)] bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]" : "border-theme-border bg-theme-surface text-theme-textPrimary"}`}>
                                 <BankBadge name={a.name} size={18} />
-                                <span className="text-xs font-bold whitespace-nowrap">{formatAccountLabel(a)}</span>
-                              </div>
-                            </label>
-                          ))}
-                        </div>
-                      );
-                    })()}
-                  </div>
+                                <span className="text-[13px] font-bold min-w-0 truncate">{formatAccountLabel(a)}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-pixel text-[14px] text-theme-textSecondary uppercase w-14 shrink-0">Ghi chú</span>
+                        <input name="note" type="text" defaultValue={maiDraft.note || ""} placeholder="Ví dụ: Ăn phở sáng..." className="flex-1 min-w-0 bg-theme-background border-2 border-theme-border rounded-lg py-1.5 px-2.5 text-theme-textPrimary text-xs font-semibold" />
+                      </div>
+                    </div>
 
-                  <div>
-                    <label className="font-pixel text-[14px] text-theme-textSecondary mb-1 block uppercase">Ghi chú</label>
-                    <input name="note" defaultValue={maiDraft.note || ""} placeholder="Ghi chú..." className="w-full bg-theme-background border-2 border-theme-border rounded-lg py-2 px-2.5 text-xs font-semibold text-theme-textPrimary" />
-                  </div>
-                  <button type="submit" className="game-btn w-full py-2.5 bg-theme-primary text-[var(--on-primary)] font-bold text-sm flex justify-center items-center gap-2"><span className="console-key">A</span><Icon name="btn-check" className="w-4 h-4" /> Đúng rồi, ghi sổ</button>
+                    <button type="submit" className="game-btn w-full py-2.5 bg-theme-primary text-[var(--on-primary)] font-bold text-sm flex justify-center items-center gap-2">
+                      <span className="console-key">A</span><Icon name="btn-check" className="w-4 h-4" /> Hoàn Thành
+                    </button>
+                  </form>
                 </div>
-              </form>
-            </div>
-          )}</Presence>
+              </div>
+            );
+          })()}</Presence>
 
-          {/* GHI HÀNG LOẠT NHIỀU GIAO DỊCH TỪ NHIỀU ẢNH */}
+          {/* GHI HÀNG LOẠT NHIỀU GIAO DỊCH TỪ NHIỀU ẢNH (đồng bộ 100% bố cục Ghi giao dịch: Chi/Thu, LCD số tiền, Hạng mục 2 tầng, Ví gập dọc) */}
           <Presence show={!!(batchImageDrafts && batchImageDrafts.length)}>{batchImageDrafts && batchImageDrafts.length > 0 && (() => {
             const picked = batchImageDrafts.filter(x => x.selected && Math.round(Number(x.amount) || 0) > 0);
             const sumExp = picked.filter(x => x.type !== "INCOME").reduce((s, x) => s + Math.round(Number(x.amount) || 0), 0);
@@ -7686,11 +7722,11 @@
             const closeBatch = () => { setBatchPicker(null); setBatchImageDrafts(null); };
             return (
               <div className="fixed inset-0 modal-backdrop z-50 flex items-end sm:items-center justify-center p-2 sm:p-4" onClick={closeBatch}>
-                <div onClick={e => e.stopPropagation()} className="console-bezel modal-sheet w-full max-w-lg max-h-[93vh] overflow-hidden flex flex-col">
+                <div onClick={e => e.stopPropagation()} className="console-bezel modal-sheet w-full max-w-md max-h-[93vh] overflow-hidden flex flex-col">
                   <div className="console-top-strip px-3.5 py-1.5 flex items-center justify-between shrink-0">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="w-2 h-2 rounded-sm bg-[#72E6BA] px-led shrink-0" />
-                      <span className="font-pixel text-[14px] uppercase tracking-wider truncate">QUÉT NHIỀU ẢNH · {batchImageDrafts.length} GIAO DỊCH</span>
+                      <span className="font-pixel text-[14px] uppercase tracking-wider truncate">QUÉT GIAO DỊCH · {batchImageDrafts.length} KHOẢN</span>
                     </div>
                     <button type="button" onClick={closeBatch} aria-label="Đóng" className="console-key shrink-0">✕</button>
                   </div>
@@ -7710,7 +7746,7 @@
                   </div>
 
                   {/* Danh sách từng giao dịch */}
-                  <div className="p-3 space-y-2.5 overflow-y-auto no-scrollbar flex-1 min-h-0">
+                  <div className="p-3 space-y-3 overflow-y-auto no-scrollbar flex-1 min-h-0">
                     {batchImageDrafts.map((item, idx) => {
                       const matchedAcc = resolveAccount(accounts, item);
                       const accDisplayName = matchedAcc ? matchedAcc.name : (item.bank || item.bankName || (accounts[0] ? accounts[0].name : "Tiền mặt"));
@@ -7718,32 +7754,36 @@
                       const dObj = item.date ? new Date(item.date) : new Date();
                       const dateStr = `${dObj.getFullYear()}-${pad2(dObj.getMonth() + 1)}-${pad2(dObj.getDate())}`;
                       const timeStr = `${pad2(dObj.getHours())}:${pad2(dObj.getMinutes())}`;
+                      const curCatId = (item.categoryId && catById[item.categoryId]) ? item.categoryId : resolveCatId(item.category, categories);
+                      const pcat = curCatId ? catById[curCatId] : null;
+                      const catDisp = pcat ? catLabel(pcat) : (item.category || "Chọn hạng mục…");
                       const catPickerOpen = batchPicker && batchPicker.bid === item._bid && batchPicker.kind === "cat";
                       const bankPickerOpen = batchPicker && batchPicker.bid === item._bid && batchPicker.kind === "bank";
                       return (
-                        <div key={item._bid} className={`rounded-xl border-2 p-2.5 space-y-2 transition-all ${item.selected ? "border-[var(--ink)] bg-theme-background" : "border-theme-border bg-theme-background/50 opacity-55"}`}>
+                        <div key={item._bid} className={`rounded-xl border-2 p-2.5 space-y-2 transition-all ${item.selected ? "border-[var(--ink)] bg-theme-surface shadow-[inset_0_-3px_0_rgba(74,51,80,.14)]" : "border-theme-border bg-theme-background/50 opacity-55"}`}>
                           <div className="flex items-center justify-between gap-2">
                             <label className="flex items-center gap-2 cursor-pointer min-w-0">
                               <input type="checkbox" checked={!!item.selected} onChange={e => patchItem(item._bid, { selected: e.target.checked })}
                                 className="w-4 h-4 accent-theme-primary shrink-0 cursor-pointer" />
-                              <span className="font-pixel text-[13px] px-1.5 py-0.5 rounded bg-theme-surface border border-theme-border text-theme-textSecondary shrink-0">#{idx + 1}</span>
+                              <span className="font-pixel text-[13px] px-1.5 py-0.5 rounded bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] border border-[var(--ink)] shrink-0">#{idx + 1}</span>
                               {item.imgLabel && <span className="text-[12px] font-semibold text-theme-textSecondary truncate">{item.imgLabel}</span>}
                             </label>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button type="button" onClick={() => patchItem(item._bid, { type: item.type === "INCOME" ? "EXPENSE" : "INCOME", typeEdited: true })}
-                                className={`px-2 py-0.5 rounded border-[1.5px] border-[var(--ink)] text-[12px] font-bold ${item.type === "INCOME" ? "bg-[var(--income)] text-[var(--on-income)]" : "bg-[var(--expense)] text-[var(--on-expense)]"}`}>
-                                {item.type === "INCOME" ? "+ Thu" : "− Chi"}
-                              </button>
-                              <button type="button" onClick={() => removeItem(item._bid)} aria-label="Bỏ khoản này"
-                                className="w-6 h-6 rounded border border-theme-border bg-theme-surface text-theme-textSecondary text-xs font-bold flex items-center justify-center">✕</button>
-                            </div>
+                            <button type="button" onClick={() => removeItem(item._bid)} aria-label="Bỏ khoản này"
+                              className="console-key shrink-0">✕</button>
                           </div>
 
-                          <div className="grid grid-cols-[1fr_auto_auto] gap-1.5 items-center">
-                            <input type="number" inputMode="numeric" value={item.amount || ""}
-                              onChange={e => patchItem(item._bid, { amount: Math.max(0, Number(e.target.value) || 0), edited: true })}
-                              placeholder="Số tiền..."
-                              className="w-full min-w-0 bg-theme-surface border-2 border-theme-border rounded-lg px-2.5 py-1 font-display text-xl text-theme-textPrimary tabular" />
+                          <div className="grid grid-cols-[1fr_1fr] gap-1.5 items-center">
+                            <button type="button" onClick={() => { buzz(8); patchItem(item._bid, { type: "EXPENSE", typeEdited: true }); }}
+                              className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border-2 font-bold text-xs transition-all whitespace-nowrap ${item.type !== "INCOME" ? "border-[var(--ink)] bg-[var(--expense)] text-[var(--on-expense)] shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]" : "border-theme-border bg-theme-background text-theme-textSecondary"}`}>
+                              <Icon name="btn-expense" className="w-3.5 h-3.5" /> Chi tiền
+                            </button>
+                            <button type="button" onClick={() => { buzz(8); patchItem(item._bid, { type: "INCOME", typeEdited: true }); }}
+                              className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border-2 font-bold text-xs transition-all whitespace-nowrap ${item.type === "INCOME" ? "border-[var(--ink)] bg-[var(--income)] text-[var(--on-income)] shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]" : "border-theme-border bg-theme-background text-theme-textSecondary"}`}>
+                              <Icon name="btn-income" className="w-3.5 h-3.5" /> Thu tiền
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-[1fr_auto] gap-1.5 items-center">
                             <input type="date" value={dateStr}
                               onChange={e => {
                                 if (!e.target.value) return;
@@ -7751,7 +7791,7 @@
                                 const old = new Date(item.date || Date.now());
                                 patchItem(item._bid, { date: new Date(y, m - 1, d, old.getHours(), old.getMinutes()).toISOString() });
                               }}
-                              className="bg-theme-surface border-2 border-theme-border rounded-lg py-1.5 px-1.5 text-[12px] font-bold text-theme-textPrimary w-[112px]" />
+                              className="w-full bg-theme-background border-2 border-theme-border rounded-lg py-1.5 px-2.5 text-xs font-bold text-theme-textPrimary" />
                             <input type="time" value={timeStr}
                               onChange={e => {
                                 if (!e.target.value) return;
@@ -7759,76 +7799,79 @@
                                 const old = new Date(item.date || Date.now());
                                 patchItem(item._bid, { date: new Date(old.getFullYear(), old.getMonth(), old.getDate(), hh, mm).toISOString() });
                               }}
-                              className="bg-theme-surface border-2 border-theme-border rounded-lg py-1.5 px-1.5 text-[12px] font-bold text-theme-textPrimary w-[84px]" />
+                              className="w-[104px] bg-theme-background border-2 border-theme-border rounded-lg py-1.5 px-2 text-xs font-bold text-theme-textPrimary" />
                           </div>
 
-                          {/* Nút chọn Hạng mục & Nguồn tiền đồng bộ UI App */}
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <button type="button"
-                              onClick={() => setBatchPicker(catPickerOpen ? null : { bid: item._bid, kind: "cat" })}
-                              className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border-2 text-left transition-all ${catPickerOpen ? "border-[var(--ink)] bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] shadow-[inset_0_-2px_0_rgba(74,51,80,.22)]" : "border-[var(--ink)] bg-theme-surface text-theme-textPrimary shadow-[inset_0_-2px_0_rgba(74,51,80,.14)]"}`}>
-                              <Icon name={txIcon(item)} className="w-4 h-4 shrink-0" />
-                              <span className="text-xs font-bold truncate flex-1">{item.category}</span>
-                              <Icon name={catPickerOpen ? "chevron-up" : "chevron-down"} className="w-3.5 h-3.5 shrink-0 opacity-70" />
-                            </button>
-                            <button type="button"
-                              onClick={() => setBatchPicker(bankPickerOpen ? null : { bid: item._bid, kind: "bank" })}
-                              className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border-2 text-left transition-all ${bankPickerOpen ? "border-[var(--ink)] bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] shadow-[inset_0_-2px_0_rgba(74,51,80,.22)]" : "border-[var(--ink)] bg-theme-surface text-theme-textPrimary shadow-[inset_0_-2px_0_rgba(74,51,80,.14)]"}`}>
-                              <BankBadge name={accDisplayName} size={18} />
-                              <span className="text-xs font-bold truncate flex-1">{accDisplayLabel}</span>
-                              <Icon name={bankPickerOpen ? "chevron-up" : "chevron-down"} className="w-3.5 h-3.5 shrink-0 opacity-70" />
-                            </button>
+                          <div className="console-lcd px-3 py-1.5 bg-theme-background">
+                            <label className="font-pixel text-[13px] text-theme-textSecondary uppercase tracking-wider block">Số tiền (VNĐ)</label>
+                            <input type="text" inputMode="numeric"
+                              value={item.amount ? new Intl.NumberFormat('en-US').format(item.amount) : ""}
+                              onChange={e => {
+                                const digits = e.target.value.replace(/[^0-9]/g, '');
+                                patchItem(item._bid, { amount: digits ? parseInt(digits, 10) : 0, edited: true });
+                              }}
+                              placeholder="0"
+                              className="w-full bg-transparent border-0 p-0 text-theme-textPrimary font-display text-2xl tabular focus:outline-none focus:ring-0 focus:shadow-none" />
                           </div>
 
-                          {/* Bộ chọn Hạng mục đồng bộ App (CategoryParentFilterBar + lưới icon pixel) */}
-                          {catPickerOpen && (
-                            <div className="space-y-1.5 p-2 rounded-lg border-2 border-[var(--ink)] bg-theme-surface">
-                              <CategoryParentFilterBar parentCategories={parentCategories} selectedParent={txParentFilter} onSelectParent={setTxParentFilter} />
-                              <div className="grid grid-cols-3 gap-1.5 max-h-[126px] overflow-y-auto no-scrollbar p-1 rounded-lg border-2 border-theme-border bg-theme-background">
-                                {filteredCategoriesForTx.map((c, ci) => {
-                                  const active = item.categoryId ? (item.categoryId === c.id || c.id === `p_choice_${item.categoryId}`) : item.category === c.name;
+                          {/* Hạng mục: nút gập .ed-fold + hộp 2 tầng CategoryTree */}
+                          <div className="space-y-1">
+                            <span className="font-pixel text-[13px] text-theme-textSecondary uppercase block">Hạng mục</span>
+                            <button type="button"
+                              onClick={() => { buzz(8); setBatchPicker(catPickerOpen ? null : { bid: item._bid, kind: "cat" }); }}
+                              className={`ed-fold ${catPickerOpen ? "on" : ""}`}>
+                              <Icon name={pcat ? (pcat.icon || "tag") : txIcon(item)} className="w-7 h-7 shrink-0" />
+                              <span className="flex-1 min-w-0 truncate">{catDisp}</span>
+                              <span className="font-pixel shrink-0" aria-hidden="true">{catPickerOpen ? "▲" : "▼"}</span>
+                            </button>
+                            {catPickerOpen && (
+                              <CategoryTree parents={parentCategories} childrenOf={(pn) => categories.filter(c => c && !c.isParent && (c.parent ? c.parent === pn : categoryParentMap[c.name] === pn))}
+                                valueId={curCatId} onPick={(id) => { buzz(10); patchItem(item._bid, { ...catFromPick(id), categoryEdited: true }); setBatchPicker(null); }} />
+                            )}
+                          </div>
+
+                          {/* Ví / TK (Nguồn tiền): nút gập .ed-fold + danh sách dọc */}
+                          <div className="space-y-1">
+                            <span className="font-pixel text-[13px] text-theme-textSecondary uppercase block">Ví / TK (Nguồn tiền)</span>
+                            <button type="button"
+                              onClick={() => { buzz(8); setBatchPicker(bankPickerOpen ? null : { bid: item._bid, kind: "bank" }); }}
+                              className={`ed-fold ${bankPickerOpen ? "on" : ""}`}>
+                              <BankBadge name={accDisplayName} size={22} />
+                              <span className="flex-1 min-w-0 truncate">{accDisplayLabel}</span>
+                              <span className="font-pixel shrink-0" aria-hidden="true">{bankPickerOpen ? "▲" : "▼"}</span>
+                            </button>
+                            {bankPickerOpen && (
+                              <div className="flex flex-col gap-1.5 max-h-[210px] overflow-y-auto no-scrollbar p-1.5 border-2 border-theme-border rounded-lg bg-theme-background">
+                                {!matchedAcc && item.bank && (
+                                  <button type="button"
+                                    onClick={() => { buzz(10); patchItem(item._bid, { bankId: null, bankName: null }); setBatchPicker(null); }}
+                                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border-2 text-left transition-all ${!item.bankId ? "border-[var(--ink)] bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]" : "border-theme-border bg-theme-surface text-theme-textPrimary"}`}>
+                                    <Icon name="btn-plus" className="w-4 h-4 shrink-0" />
+                                    <span className="text-[13px] font-bold min-w-0 truncate">+ Tạo ví mới “{item.bank}”</span>
+                                  </button>
+                                )}
+                                {accounts.map(a => {
+                                  const active = matchedAcc && String(matchedAcc.id) === String(a.id);
                                   return (
-                                    <button key={c.id || `bcat_${c.name}_${ci}`} type="button"
-                                      onClick={() => { patchItem(item._bid, { ...catFromPick(c.id), categoryEdited: true }); setBatchPicker(null); }}
-                                      className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border-2 text-left transition-all ${active ? "border-[var(--ink)] bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]" : "border-theme-border bg-theme-surface text-theme-textPrimary hover:border-[var(--ink)]"}`}>
-                                      <Icon name={c.icon || "tag"} className="w-4 h-4 shrink-0" />
-                                      <span className="text-[12px] font-bold truncate">{catLabel(c)}</span>
+                                    <button key={a.id} type="button"
+                                      onClick={() => { buzz(10); patchItem(item._bid, { bankId: a.id, bankName: a.name, isCredit: isCreditAcc(a) }); setBatchPicker(null); }}
+                                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border-2 text-left transition-all ${active ? "border-[var(--ink)] bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]" : "border-theme-border bg-theme-surface text-theme-textPrimary"}`}>
+                                      <BankBadge name={a.name} size={18} />
+                                      <span className="text-[13px] font-bold min-w-0 truncate">{formatAccountLabel(a)}</span>
                                     </button>
                                   );
                                 })}
                               </div>
-                            </div>
-                          )}
+                            )}
+                          </div>
 
-                          {/* Bộ chọn Nguồn tiền / Ví đồng bộ App (BankBadge + thẻ ví pixel) */}
-                          {bankPickerOpen && (
-                            <div className="flex flex-wrap gap-1.5 p-2 rounded-lg border-2 border-[var(--ink)] bg-theme-surface">
-                              {!matchedAcc && item.bank && (
-                                <button type="button"
-                                  onClick={() => { patchItem(item._bid, { bankId: null, bankName: null }); setBatchPicker(null); }}
-                                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border-2 text-xs font-bold ${!item.bankId ? "border-[var(--ink)] bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]" : "border-theme-border bg-theme-background text-theme-textPrimary"}`}>
-                                  <Icon name="btn-plus" className="w-4 h-4 shrink-0" />
-                                  <span>+ Tạo ví “{item.bank}”</span>
-                                </button>
-                              )}
-                              {accounts.map(a => {
-                                const active = matchedAcc && String(matchedAcc.id) === String(a.id);
-                                return (
-                                  <button key={a.id} type="button"
-                                    onClick={() => { patchItem(item._bid, { bankId: a.id, bankName: a.name, isCredit: isCreditAcc(a) }); setBatchPicker(null); }}
-                                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border-2 text-xs font-bold transition-all ${active ? "border-[var(--ink)] bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]" : "border-theme-border bg-theme-background text-theme-textPrimary hover:border-[var(--ink)]"}`}>
-                                    <BankBadge name={a.name} size={18} />
-                                    <span className="truncate max-w-[160px]">{formatAccountLabel(a)}</span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                          <input type="text" value={item.note || ""}
-                            onChange={e => patchItem(item._bid, { note: e.target.value, noteEdited: true })}
-                            placeholder="Ghi chú..."
-                            className="w-full bg-theme-surface border-2 border-theme-border rounded-lg py-1.5 px-2.5 text-xs font-semibold text-theme-textPrimary" />
+                          <div className="flex items-center gap-2">
+                            <span className="font-pixel text-[13px] text-theme-textSecondary uppercase w-14 shrink-0">Ghi chú</span>
+                            <input type="text" value={item.note || ""}
+                              onChange={e => patchItem(item._bid, { note: e.target.value, noteEdited: true })}
+                              placeholder="Ví dụ: Ăn phở sáng..."
+                              className="flex-1 min-w-0 bg-theme-background border-2 border-theme-border rounded-lg py-1.5 px-2.5 text-xs font-semibold text-theme-textPrimary" />
+                          </div>
                         </div>
                       );
                     })}
@@ -7849,7 +7892,7 @@
                       const committed = maiCommitBatch(picked);
                       if (committed.length) closeBatch();
                     }} className="game-btn flex-1 py-2.5 bg-theme-primary text-[var(--on-primary)] font-bold text-sm flex justify-center items-center gap-2 disabled:opacity-50">
-                      <span className="console-key">A</span><Icon name="btn-check" className="w-4 h-4" /> Ghi tất cả ({picked.length})
+                      <span className="console-key">A</span><Icon name="btn-check" className="w-4 h-4" /> Hoàn Thành ({picked.length})
                     </button>
                   </div>
                 </div>
@@ -7870,7 +7913,6 @@
                 </div>
                 <div className="h-1 retro-stripes-h shrink-0" />
                 <form id="addTxForm" onSubmit={handleAddTx} className="p-3 sm:p-3.5 space-y-2.5 overflow-y-auto no-scrollbar">
-                  <input type="file" accept="image/*" multiple ref={ocrFileInputRef} onChange={handleScanBill} className="hidden" />
 
                   <div className="grid grid-cols-[1fr_1fr] gap-1.5 items-center">
                     <label className="cursor-pointer">
