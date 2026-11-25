@@ -3107,8 +3107,6 @@
       // Bảng sửa giao dịch & bảng xác nhận quét giao dịch: hạng mục / nguồn tiền gập lại, bấm mới mở danh sách dọc
       const [edPick, setEdPick] = useState({ open: null, cat: null, bank: null });
       useEffect(() => { setEdPick({ open: null, cat: null, bank: null }); }, [editingTx && editingTx.id]);
-      const [draftPick, setDraftPick] = useState({ open: null, cat: null, bank: null });
-      useEffect(() => { setDraftPick({ open: null, cat: null, bank: null }); }, [maiDraft]);
       const [isOcrScanning, setIsOcrScanning] = useState(false);
       const ocrFileInputRef = React.useRef(null);
       const [isOwnedAssetsExpanded, setIsOwnedAssetsExpanded] = useState(false);
@@ -3185,6 +3183,9 @@
       const [gemPaste, setGemPaste] = useState("");
       const [maiLog, setMaiLog] = useState(() => safeJsonParse("vina_mai_log", []));
       const [maiDraft, setMaiDraft] = useState(null);
+      // Bảng quét / xác nhận giao dịch: hạng mục & ví gập lại như bảng Ghi/Sửa
+      const [draftPick, setDraftPick] = useState({ open: null, cat: null, bank: null });
+      useEffect(() => { setDraftPick({ open: null, cat: null, bank: null }); }, [maiDraft]);
       const [maiAccess, setMaiAccess] = useState(() => { try { return !!(window.MaiBridge && window.MaiBridge.hasNotificationAccess()); } catch(e) { return false; } });
       const maiSeenRef = React.useRef(safeJsonParse("vina_mai_seen", []));
       const stateRef = React.useRef({});
