@@ -1598,19 +1598,28 @@
     const getCategoryIcon = (category) => {
         const c = window.MaiAgent ? window.MaiAgent.fold(category || "") : (category || "").toLowerCase();
         const rules = [
-          [/com tam/, "com-tam"], [/bun bo|hu tieu/, "bun-bo"], [/lau\b/, "hotpot"], [/nuong|bbq/, "bbq-skewer"], [/ga ran/, "fried-chicken"], [/sushi/, "sushi"],
-          [/dua\b/, "coconut"], [/sinh to|nuoc ep/, "smoothie"], [/banh ngot|croissant/, "croissant"], [/mi goi|mi tom/, "instant-noodles"],
+          [/banh trang/, "banh-trang-tron"], [/\bche\b/, "che-ba-mau"], [/tra da|tra chanh/, "tra-da-chanh"], [/sua da|bac xiu/, "ca-phe-sua-da"], [/matcha/, "matcha-latte"],
+          [/banh xeo/, "banh-xeo"], [/goi cuon/, "goi-cuon"], [/\bxoi\b/, "xoi-man"], [/\bchao\b/, "chao-nong"], [/banh cuon/, "banh-cuon"], [/nem ran|cha gio/, "nem-ran"],
+          [/hu tieu/, "hu-tieu"], [/mi quang/, "mi-quang"], [/\boc\b/, "oc-luoc"], [/sau rieng/, "durian"], [/thanh long/, "dragon-fruit"], [/xoai\b/, "mango"],
+          [/com tam/, "com-tam"], [/bun bo/, "bun-bo"], [/lau\b/, "hotpot"], [/nuong|bbq/, "bbq-skewer"], [/ga ran/, "fried-chicken"], [/sushi/, "sushi"], [/ramen/, "ramen-bowl"],
+          [/dua\b/, "coconut"], [/sinh to|nuoc ep/, "smoothie"], [/banh ngot|croissant|donut/, "croissant"], [/mi goi|mi tom/, "instant-noodles"], [/hop com|bento/, "bento-lunchbox"],
           [/ca phe|tra sua|coffee|\btra\b/, "phin"], [/an sang|banh mi/, "banh-mi"], [/pho|bun|mi\b/, "pho"], [/com|an trua|an toi|nha hang/, "rice"], [/an|uong/, "utensils"],
-          [/ship|giao hang/, "delivery-scooter"], [/sac xe|xe dien/, "ev-charger"], [/tram thu phi|bot\b/, "toll-gate"], [/metro|tau dien/, "metro-train"],
+          [/ship|giao hang/, "delivery-scooter"], [/sac xe|xe dien/, "ev-charger"], [/tram thu phi|bot\b/, "toll-gate"], [/metro|tau dien/, "metro-train"], [/mu bao hiem/, "helmet"],
           [/xang/, "fuel"], [/grab|taxi/, "taxi"], [/gui xe/, "parking"], [/sua xe|bao duong/, "wrench"], [/tau|may bay/, "plane"], [/xe|di chuyen/, "scooter"],
-          [/nuoc hoa/, "perfume"], [/skincare|duong da/, "skincare"], [/cat toc|goi dau|salon/, "hairdryer"], [/giat/, "washing-machine"], [/binh gas|\bgas\b/, "gas-cylinder"],
+          [/hoodie|ao khoac/, "hoodie"], [/quan jean|quan bo/, "jeans-pants"], [/vay|dam\b/, "floral-dress"], [/vest|suit/, "blazer-suit"], [/cao got/, "high-heel"], [/dep\b|sandal/, "flip-flops"],
+          [/tui xach/, "shoulder-purse"], [/tote/, "canvas-tote"], [/balo/, "backpack"], [/ao mua/, "yellow-raincoat"], [/kinh ram/, "aviator-shades"], [/binh giu nhiet/, "thermos-tumbler"],
+          [/nuoc hoa/, "perfume"], [/skincare|duong da/, "skincare"], [/cat toc|goi dau|salon/, "hairdryer"], [/nuoc giat|bot giat/, "detergent-jug"], [/giat/, "washing-machine"], [/binh gas|\bgas\b/, "gas-cylinder"],
           [/du lich|nghi duong/, "luggage"], [/thue nha|nha/, "home"], [/dien|nuoc/, "bulb"], [/wifi|internet/, "wifi"], [/quan ao|giay/, "ao-dai"], [/my pham|lam dep/, "lipstick"],
-          [/cho|sieu thi/, "basket"], [/mua sam/, "bag"], [/karaoke/, "karaoke-mic"], [/pickleball/, "pickleball"], [/cau long/, "badminton"], [/bong da/, "soccer-ball"], [/boi\b/, "swim-goggles"],
-          [/phim/, "film"], [/game|ung dung/, "gamepad"], [/giai tri/, "party"], [/vang|sjc/, "gold-bar"], [/chung khoan|co phieu/, "candlestick-chart"], [/crypto|bitcoin|coin/, "crypto-token"],
+          [/cho|sieu thi/, "basket"], [/mua sam/, "bag"], [/karaoke/, "karaoke-mic"], [/pickleball/, "pickleball"], [/cau long/, "badminton"], [/tennis/, "tennis-racket"], [/bong ban/, "ping-pong"],
+          [/bong da/, "soccer-ball"], [/bong ro/, "basketball"], [/boi\b/, "swim-goggles"], [/patin/, "roller-skate"], [/nhay day/, "jump-rope"], [/yoga/, "yoga-mat-roll"],
+          [/nhat ky/, "secret-diary"], [/dan len/, "yarn-ball"], [/truyen tranh|manga/, "manga-comic"], [/phim/, "film"], [/game|ung dung/, "gamepad"], [/giai tri/, "party"],
+          [/vang|sjc/, "gold-bar"], [/chung khoan|co phieu/, "candlestick-chart"], [/crypto|bitcoin|coin/, "crypto-token"],
           [/so no|cho vay|muon/, "debt-book"], [/tra gop/, "installment-cal"], [/hoan tien|cashback/, "cashback-coin"], [/luong/, "salary"], [/thuong|lam them/, "trend-up"],
-          [/lai|dau tu/, "piggy"], [/tiet kiem/, "savings-jar"], [/vitamin|thuc pham chuc nang/, "vitamin-jar"], [/thuoc/, "pill"], [/benh|kham|y te|suc khoe/, "stethoscope"], [/gym|the thao/, "dumbbell"], [/hoc|khoa hoc/, "graduation"],
-          [/sach/, "book-open"], [/dien thoai|cuoc|sim/, "phone-call"], [/phi|ngan hang/, "credit-card"], [/bao hiem|thue/, "shield"], [/hoa don|dich vu/, "receipt"], [/hieu hi|qua|cuoi/, "envelope-red"],
-          [/bim|sua em be/, "baby-bottle"], [/con|sua|em be/, "baby"], [/thu cung|meo|cho\b/, "paw"], [/gia dinh|xa hoi/, "users"], [/tien|thu nhap/, "banknote"]
+          [/lai|dau tu/, "piggy"], [/tiet kiem/, "savings-jar"], [/vitamin|thuc pham chuc nang/, "vitamin-jar"], [/nhiet ke/, "thermometer"], [/tra thao moc/, "herbal-teapot"],
+          [/thuoc/, "pill"], [/benh|kham|y te|suc khoe/, "stethoscope"], [/gym|the thao/, "dumbbell"], [/hoc|khoa hoc/, "graduation"],
+          [/sach/, "book-open"], [/dien thoai|cuoc|sim/, "phone-call"], [/phi|ngan hang/, "credit-card"], [/bao hiem|thue/, "shield"], [/hoa don|dich vu/, "receipt"],
+          [/nguoi yeu|hen ho|tinh cam/, "couple-love"], [/banh chung/, "banh-chung"], [/trung thu/, "mooncake"], [/nhang|cung|chua/, "incense-bowl"], [/hieu hi|qua|cuoi/, "envelope-red"],
+          [/ta bim|bim\b/, "baby-diaper"], [/sua em be/, "baby-bottle"], [/con|sua|em be/, "baby"], [/thu cung|meo|cho\b/, "paw"], [/gia dinh|xa hoi/, "users"], [/tien|thu nhap/, "banknote"]
         ];
         for (const [re, ic] of rules) if (re.test(c)) return ic;
         return "tag";
