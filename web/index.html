@@ -1598,13 +1598,19 @@
     const getCategoryIcon = (category) => {
         const c = window.MaiAgent ? window.MaiAgent.fold(category || "") : (category || "").toLowerCase();
         const rules = [
+          [/com tam/, "com-tam"], [/bun bo|hu tieu/, "bun-bo"], [/lau\b/, "hotpot"], [/nuong|bbq/, "bbq-skewer"], [/ga ran/, "fried-chicken"], [/sushi/, "sushi"],
+          [/dua\b/, "coconut"], [/sinh to|nuoc ep/, "smoothie"], [/banh ngot|croissant/, "croissant"], [/mi goi|mi tom/, "instant-noodles"],
           [/ca phe|tra sua|coffee|\btra\b/, "phin"], [/an sang|banh mi/, "banh-mi"], [/pho|bun|mi\b/, "pho"], [/com|an trua|an toi|nha hang/, "rice"], [/an|uong/, "utensils"],
+          [/ship|giao hang/, "delivery-scooter"], [/sac xe|xe dien/, "ev-charger"], [/tram thu phi|bot\b/, "toll-gate"], [/metro|tau dien/, "metro-train"],
           [/xang/, "fuel"], [/grab|taxi/, "taxi"], [/gui xe/, "parking"], [/sua xe|bao duong/, "wrench"], [/tau|may bay/, "plane"], [/xe|di chuyen/, "scooter"],
+          [/nuoc hoa/, "perfume"], [/skincare|duong da/, "skincare"], [/cat toc|goi dau|salon/, "hairdryer"], [/giat/, "washing-machine"], [/binh gas|\bgas\b/, "gas-cylinder"],
           [/du lich|nghi duong/, "luggage"], [/thue nha|nha/, "home"], [/dien|nuoc/, "bulb"], [/wifi|internet/, "wifi"], [/quan ao|giay/, "ao-dai"], [/my pham|lam dep/, "lipstick"],
-          [/cho|sieu thi/, "basket"], [/mua sam/, "bag"], [/phim/, "film"], [/game|ung dung/, "gamepad"], [/giai tri/, "party"], [/luong/, "salary"], [/thuong|lam them/, "trend-up"],
-          [/lai|dau tu|chung khoan/, "piggy"], [/tiet kiem/, "safe"], [/thuoc/, "pill"], [/benh|kham|y te|suc khoe/, "stethoscope"], [/gym|the thao/, "dumbbell"], [/hoc|khoa hoc/, "graduation"],
-          [/sach/, "book-open"], [/dien thoai|cuoc/, "phone-call"], [/phi|ngan hang/, "credit-card"], [/bao hiem|thue/, "shield"], [/hoa don|dich vu/, "receipt"], [/hieu hi|qua|cuoi/, "envelope-red"],
-          [/con|sua|em be/, "baby"], [/thu cung|meo|cho\b/, "paw"], [/gia dinh|xa hoi/, "users"], [/tien|thu nhap/, "banknote"]
+          [/cho|sieu thi/, "basket"], [/mua sam/, "bag"], [/karaoke/, "karaoke-mic"], [/pickleball/, "pickleball"], [/cau long/, "badminton"], [/bong da/, "soccer-ball"], [/boi\b/, "swim-goggles"],
+          [/phim/, "film"], [/game|ung dung/, "gamepad"], [/giai tri/, "party"], [/vang|sjc/, "gold-bar"], [/chung khoan|co phieu/, "candlestick-chart"], [/crypto|bitcoin|coin/, "crypto-token"],
+          [/so no|cho vay|muon/, "debt-book"], [/tra gop/, "installment-cal"], [/hoan tien|cashback/, "cashback-coin"], [/luong/, "salary"], [/thuong|lam them/, "trend-up"],
+          [/lai|dau tu/, "piggy"], [/tiet kiem/, "savings-jar"], [/vitamin|thuc pham chuc nang/, "vitamin-jar"], [/thuoc/, "pill"], [/benh|kham|y te|suc khoe/, "stethoscope"], [/gym|the thao/, "dumbbell"], [/hoc|khoa hoc/, "graduation"],
+          [/sach/, "book-open"], [/dien thoai|cuoc|sim/, "phone-call"], [/phi|ngan hang/, "credit-card"], [/bao hiem|thue/, "shield"], [/hoa don|dich vu/, "receipt"], [/hieu hi|qua|cuoi/, "envelope-red"],
+          [/bim|sua em be/, "baby-bottle"], [/con|sua|em be/, "baby"], [/thu cung|meo|cho\b/, "paw"], [/gia dinh|xa hoi/, "users"], [/tien|thu nhap/, "banknote"]
         ];
         for (const [re, ic] of rules) if (re.test(c)) return ic;
         return "tag";
@@ -1810,7 +1816,8 @@
       const seen = new Set();
       rawCats.forEach(c => {
         if (!c || !c.name) return;
-        const key = catKey({ ...c, isParent: !!c.isParent, parent: c.isParent ? null : (c.parent || null) });
+        const cleanParent = c.isParent ? null : (c.parent ? String(c.parent).trim() : null);
+        const key = catKey({ ...c, isParent: !!c.isParent, parent: cleanParent });
         if (!seen.has(key)) {
           seen.add(key);
           result.push({
@@ -1820,7 +1827,7 @@
             icon: c.icon || "tag",
             color: c.color || "#48A999",
             isParent: !!c.isParent,
-            parent: c.isParent ? null : (c.parent || null)
+            parent: cleanParent
           });
         }
       });
@@ -1877,28 +1884,72 @@
     };
 
     const CategoryModal = ({ isOpen, onClose, editingCategory, newCategoryParent, parentCategories, categoryParentMap, allCategories = [], onSave }) => {
-      // Icon đã dùng bởi hạng mục khác (trừ chính hạng mục đang sửa) -> báo để chọn icon khác
-      const iconUsedBy = React.useMemo(() => {
+      // Danh mục con được phép dùng lại icon tự do; riêng Nhóm lớn chỉ tránh trùng icon với Nhóm lớn khác
+      const parentIconUsedBy = React.useMemo(() => {
         const m = {};
-        allCategories.forEach(c => { if (!c || !c.icon) return; if (editingCategory && (c.id === editingCategory.id || c.name === editingCategory.name)) return; if (!m[c.icon]) m[c.icon] = c.name; });
+        allCategories.forEach(c => {
+          if (!c || !c.icon) return;
+          const isP = c.isParent || (!c.parent && !categoryParentMap[c.name]);
+          if (!isP) return;
+          if (editingCategory && (c.id === editingCategory.id || (editingCategory.isParent && c.name === editingCategory.name))) return;
+          if (!m[c.icon]) m[c.icon] = c.name;
+        });
+        return m;
+      }, [allCategories, editingCategory, categoryParentMap]);
+      const anyIconUsedBy = React.useMemo(() => {
+        const m = {};
+        allCategories.forEach(c => {
+          if (!c || !c.icon) return;
+          if (editingCategory && (c.id === editingCategory.id || c.name === editingCategory.name)) return;
+          if (!m[c.icon]) m[c.icon] = c.name;
+        });
         return m;
       }, [allCategories, editingCategory]);
-      const [name, setName] = React.useState(editingCategory?.name || "");
-      const [selectedIcon, setSelectedIcon] = React.useState(() => editingCategory?.icon || ALL_AVAILABLE_ICONS.find(ic => !iconUsedBy[ic]) || "tag");
-      const [formErr, setFormErr] = React.useState("");
-      const [selectedColorState] = React.useState(editingCategory?.color || null);
-      const [isChild, setIsChild] = React.useState(() => {
+      const resolveDefaultParent = () => {
+        if (editingCategory) {
+          return editingCategory.parent || categoryParentMap[editingCategory.name] || parentCategories[0]?.name || "Khác";
+        }
+        return (newCategoryParent && parentCategories.some(p => p.name === newCategoryParent))
+          ? newCategoryParent
+          : (parentCategories[0]?.name || "Khác");
+      };
+      const resolveDefaultIsChild = () => {
         if (editingCategory) {
           return !editingCategory.isParent && !!(editingCategory.parent || categoryParentMap[editingCategory.name]);
         }
         return true;
-      });
-      const [parentName, setParentName] = React.useState(() => {
-        if (editingCategory) {
-          return editingCategory.parent || categoryParentMap[editingCategory.name] || parentCategories[0]?.name || "Khác";
+      };
+      const resolveDefaultIcon = (childFlag, pName) => {
+        if (editingCategory?.icon) return editingCategory.icon;
+        if (childFlag) {
+          const p = parentCategories.find(x => x.name === pName);
+          return p?.icon || "tag";
         }
-        return newCategoryParent || parentCategories[0]?.name || "Khác";
-      });
+        return ALL_AVAILABLE_ICONS.find(ic => !parentIconUsedBy[ic]) || "tag";
+      };
+
+      const [name, setName] = React.useState(() => editingCategory?.name || "");
+      const [isChild, setIsChild] = React.useState(resolveDefaultIsChild);
+      const [parentName, setParentName] = React.useState(resolveDefaultParent);
+      const [selectedIcon, setSelectedIcon] = React.useState(() => resolveDefaultIcon(resolveDefaultIsChild(), resolveDefaultParent()));
+      const [manualIcon, setManualIcon] = React.useState(() => !!editingCategory);
+      const [formErr, setFormErr] = React.useState("");
+      const errRef = React.useRef(null);
+      const [selectedColorState] = React.useState(editingCategory?.color || null);
+
+      React.useEffect(() => {
+        if (!isOpen) return;
+        const nextIsChild = resolveDefaultIsChild();
+        const nextParent = resolveDefaultParent();
+        setName(editingCategory?.name || "");
+        setIsChild(nextIsChild);
+        setParentName(nextParent);
+        setSelectedIcon(resolveDefaultIcon(nextIsChild, nextParent));
+        setManualIcon(!!editingCategory);
+        setFormErr("");
+        setIconGroup("Tất cả");
+        setIconSearch("");
+      }, [isOpen, editingCategory?.id, newCategoryParent]);
 
       const [iconGroup, setIconGroup] = React.useState("Tất cả");
       const [iconSearch, setIconSearch] = React.useState("");
@@ -1928,27 +1979,42 @@
 
       const badgeInk = contrastInk(selectedColor || "#FF8674");
 
-      const dupIcon = iconUsedBy[selectedIcon];
+      // Chỉ chặn trùng icon khi tạo/sửa Nhóm lớn; Danh mục con được dùng lại icon thoải mái
+      const dupIcon = !isChild ? parentIconUsedBy[selectedIcon] : null;
+      const showErr = (msg) => {
+        setFormErr(msg);
+        setTimeout(() => { try { errRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {} }, 40);
+      };
+      const handleNameChange = (val) => {
+        setName(val);
+        if (formErr) setFormErr("");
+        if (!editingCategory && !manualIcon && val.trim()) {
+          const guessed = getCategoryIcon(val.trim());
+          if (guessed && guessed !== "tag" && (isChild || !parentIconUsedBy[guessed])) {
+            setSelectedIcon(guessed);
+          }
+        }
+      };
       const handleSubmit = (e) => {
         e.preventDefault();
         const nm = name.trim();
-        if (!nm) { setFormErr("Nhập tên hạng mục trước đã."); return; }
+        if (!nm) { showErr("Nhập tên hạng mục trước đã."); return; }
         const low = nm.toLowerCase();
         const others = allCategories.filter(c => c && c.name && c.name.trim().toLowerCase() === low && (!editingCategory || c.id !== editingCategory.id));
         const clash = isChild
-          ? others.find(c => c.isParent || c.parent === parentName)
+          ? others.find(c => c.isParent || (c.parent || categoryParentMap[c.name]) === parentName)
           : others[0];
         if (clash) {
-          setFormErr(isChild && !clash.isParent
+          showErr(isChild && !clash.isParent
             ? `Nhóm ${parentName} đã có “${clash.name}” rồi. Tên được trùng ở nhóm lớn khác, nhưng trong cùng một nhóm thì không.`
-            : clash.isParent ? `“${clash.name}” đang là tên một nhóm lớn. Đặt tên khác nhé.` : `“${clash.name}” đang là danh mục nhỏ (nhóm ${clash.parent}). Nhóm lớn cần tên riêng.`);
+            : clash.isParent ? `“${clash.name}” đang là tên một nhóm lớn. Đặt tên khác nhé.` : `“${clash.name}” đang là danh mục nhỏ (nhóm ${clash.parent || categoryParentMap[clash.name]}). Nhóm lớn cần tên riêng.`);
           return;
         }
-        if (dupIcon) { setFormErr(`Icon này đang dùng cho “${dupIcon}”. Chọn icon khác để dễ phân biệt.`); return; }
-        if (isChild && !parentCategories.some(p => p.name === parentName)) { setFormErr("Chọn nhóm lớn cho danh mục nhỏ."); return; }
+        if (!isChild && dupIcon) { showErr(`Icon này đang dùng cho nhóm lớn “${dupIcon}”. Chọn icon khác cho nhóm lớn nhé.`); return; }
+        if (isChild && !parentCategories.some(p => p.name === parentName)) { showErr("Chọn nhóm lớn cho danh mục nhỏ."); return; }
         setFormErr("");
         onSave({
-          name: name.trim(),
+          name: nm,
           icon: selectedIcon,
           color: selectedColor,
           isChild: isChild,
@@ -1994,7 +2060,7 @@
                   <input 
                     type="text" 
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => handleNameChange(e.target.value)}
                     placeholder="Ví dụ: Ăn phở sáng, Quỹ nhà, Tiền thưởng..." 
                     className="w-full bg-theme-background border-2 border-theme-border rounded-lg p-2.5 text-theme-textPrimary text-sm font-bold" 
                   />
@@ -2006,7 +2072,7 @@
                     <input 
                       type="checkbox" 
                       checked={isChild}
-                      onChange={(e) => setIsChild(e.target.checked)}
+                      onChange={(e) => { setIsChild(e.target.checked); setFormErr(""); }}
                       className="w-4 h-4 accent-theme-primary rounded cursor-pointer" 
                     />
                     <span className="text-xs font-bold text-theme-textPrimary">Là Danh mục Nhỏ (Khoản chi tiêu con)</span>
@@ -2017,7 +2083,15 @@
                       <label className="text-[13px] font-bold text-theme-textSecondary mb-1 block uppercase">Thuộc Danh mục Lớn</label>
                       <PxSelect title="Thuộc danh mục lớn"
                         value={parentName} 
-                        onChange={(e) => setParentName(e.target.value)}
+                        onChange={(e) => {
+                          const nextP = e.target.value;
+                          setParentName(nextP);
+                          setFormErr("");
+                          if (!editingCategory && !manualIcon && !name.trim()) {
+                            const p = parentCategories.find(x => x.name === nextP);
+                            if (p?.icon) setSelectedIcon(p.icon);
+                          }
+                        }}
                         className="w-full bg-theme-surface border-2 border-theme-border rounded-lg p-2 text-xs font-bold text-theme-textPrimary appearance-none">
                         {parentCategories.map(p => (
                           <option key={p.id} value={p.name}>{p.name}</option>
@@ -2035,10 +2109,14 @@
                     </label>
                     <span className="text-xs font-semibold text-theme-textSecondary">Chọn: <b className="text-theme-textPrimary font-mono">{selectedIcon}</b></span>
                   </div>
-                  {dupIcon ? (
-                    <p className="text-xs font-bold text-[var(--expense)] bg-[var(--expense-light)] border-2 border-[var(--expense)] px-2.5 py-1.5">⚠ Icon này đang dùng cho “{dupIcon}”. Chọn icon khác (icon mờ có chấm đỏ là đã dùng).</p>
+                  {isChild ? (
+                    <p className="text-[12px] font-semibold text-theme-textSecondary">
+                      Danh mục con được dùng lại bất kỳ icon nào{anyIconUsedBy[selectedIcon] ? ` (đang dùng chung với “${anyIconUsedBy[selectedIcon]}”)` : ""}.
+                    </p>
+                  ) : dupIcon ? (
+                    <p className="text-xs font-bold text-[var(--expense)] bg-[var(--expense-light)] border-2 border-[var(--expense)] px-2.5 py-1.5">⚠ Icon này đang dùng cho nhóm lớn “{dupIcon}”. Chọn icon khác nhé.</p>
                   ) : (
-                    <p className="text-[12px] font-semibold text-theme-textSecondary">Icon mờ có chấm đỏ là đã dùng cho hạng mục khác.</p>
+                    <p className="text-[12px] font-semibold text-theme-textSecondary">Icon mờ có chấm đỏ là đã dùng cho nhóm lớn khác.</p>
                   )}
 
                   <div className="relative">
@@ -2066,16 +2144,17 @@
                   <div className="grid grid-cols-6 sm:grid-cols-8 gap-1.5 max-h-[180px] overflow-y-auto no-scrollbar p-2 border-2 border-theme-border rounded-lg bg-theme-background">
                     {filteredIcons.map(iconName => {
                       const isSelected = selectedIcon === iconName;
-                      const usedBy = iconUsedBy[iconName];
+                      const blockedByParent = !isChild ? parentIconUsedBy[iconName] : null;
+                      const sharedWith = isChild ? anyIconUsedBy[iconName] : null;
                       return (
                         <button
                           key={iconName}
                           type="button"
-                          onClick={() => { setSelectedIcon(iconName); setFormErr(""); }}
-                          title={usedBy ? `${iconName} · đã dùng cho ${usedBy}` : iconName}
-                          className={`relative p-1 rounded-lg flex items-center justify-center h-11 transition-all border-2 ${isSelected ? (usedBy ? 'bg-[var(--expense-light)] border-[var(--expense)]' : 'bg-[var(--accent)] border-[var(--ink)] scale-105 shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]') : 'border-transparent hover:bg-theme-surface'} ${usedBy && !isSelected ? 'opacity-40' : ''}`}>
+                          onClick={() => { setSelectedIcon(iconName); setManualIcon(true); setFormErr(""); }}
+                          title={blockedByParent ? `${iconName} · đã dùng cho nhóm lớn ${blockedByParent}` : (sharedWith ? `${iconName} · dùng chung được (${sharedWith})` : iconName)}
+                          className={`relative p-1 rounded-lg flex items-center justify-center h-11 transition-all border-2 ${isSelected ? (blockedByParent ? 'bg-[var(--expense-light)] border-[var(--expense)]' : 'bg-[var(--accent)] border-[var(--ink)] scale-105 shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]') : 'border-transparent hover:bg-theme-surface'} ${blockedByParent && !isSelected ? 'opacity-40' : ''}`}>
                           <Icon name={iconName} anim={isSelected ? "hop" : ""} className="w-8 h-8" />
-                          {usedBy && <span className="absolute -top-0.5 -right-0.5 w-3 h-3 bg-[var(--expense)] border-2 border-[var(--ink)]" aria-hidden="true" />}
+                          {blockedByParent && <span className="absolute -top-0.5 -right-0.5 w-3 h-3 bg-[var(--expense)] border-2 border-[var(--ink)]" aria-hidden="true" />}
                         </button>
                       );
                     })}
@@ -2087,7 +2166,7 @@
                   </div>
                 </div>
 
-                {formErr && <p role="alert" className="text-xs font-bold text-[var(--expense)] bg-[var(--expense-light)] border-2 border-[var(--expense)] px-2.5 py-2">{formErr}</p>}
+                {formErr && <p ref={errRef} role="alert" className="text-xs font-bold text-[var(--expense)] bg-[var(--expense-light)] border-2 border-[var(--expense)] px-2.5 py-2">{formErr}</p>}
                 <div className="pt-1">
                   <button 
                     type="submit" 
@@ -8009,6 +8088,7 @@
 
           {/* ADD / EDIT CATEGORY MODAL */}
           <Presence show={isCategoryModalOpen}><CategoryModal
+            key={`${editingCategory ? editingCategory.id : "new"}|${newCategoryParent || ""}`}
             isOpen={isCategoryModalOpen}
             onClose={() => {
               setIsCategoryModalOpen(false);
