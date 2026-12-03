@@ -7268,40 +7268,46 @@
                     <span className="font-pixel text-[14px] px-2 py-0.5 rounded bg-[var(--income)] text-white border border-[var(--ink)]">100% OFFLINE</span>
                   </div>
                   <p className="text-xs text-theme-textSecondary leading-relaxed">
-                    Chạy <b>Qwen2.5-1.5B-Instruct (.gguf)</b> trực tiếp qua <b>llama.cpp</b> trên điện thoại (kết hợp OCR đọc ảnh). Không gửi dữ liệu ra ngoài, không cần API key.
+                    Chạy model <b>.gguf</b> (như <b>spendy-qwen-0.5b.gguf</b> tự train hoặc <b>Qwen2.5-1.5B</b>) trực tiếp qua <b>llama.cpp</b> trên điện thoại (kết hợp OCR đọc ảnh). Không gửi dữ liệu ra ngoài, không cần API key.
                   </p>
                   {!localAi.supported ? (
                     <p className="text-xs font-bold text-theme-textSecondary">Chỉ khả dụng trên bản APK Android (arm64-v8a).</p>
                   ) : localAi.downloading ? (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between text-xs font-bold text-theme-textPrimary">
-                        <span>Đang tải model… {localAi.progress || 0}%</span>
-                        <span className="tabular">{Math.round((localAi.downloadedBytes || 0) / 1048576)} / {localAi.totalBytes ? Math.round(localAi.totalBytes / 1048576) : "~986"} MB</span>
+                        <span>Đang nạp/tải model… {localAi.progress || 0}%</span>
+                        <span className="tabular">{Math.round((localAi.downloadedBytes || 0) / 1048576)} / {localAi.totalBytes ? Math.round(localAi.totalBytes / 1048576) : "…"} MB</span>
                       </div>
                       <div className="w-full h-3 rounded-full bg-theme-background border-2 border-[var(--ink)] overflow-hidden">
                         <div className="h-full bg-[var(--income)] transition-all" style={{ width: `${Math.min(100, localAi.progress || 0)}%` }} />
                       </div>
-                      <button onClick={() => { window.VinaGemini.local.cancelDownload(); setLocalAi(window.VinaGemini.local.status()); }} className="game-btn-sm px-3 py-1.5 bg-theme-background text-xs font-bold">Huỷ tải</button>
+                      <button onClick={() => { window.VinaGemini.local.cancelDownload(); setLocalAi(window.VinaGemini.local.status()); }} className="game-btn-sm px-3 py-1.5 bg-theme-background text-xs font-bold">Huỷ</button>
                     </div>
                   ) : localAi.downloaded ? (
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs bg-theme-background border-2 border-dashed border-theme-border rounded-lg p-2.5">
-                        <span className="font-bold text-[var(--income)]">Đã sẵn sàng ({Math.round((localAi.downloadedBytes || 0) / 1048576)} MB)</span>
-                        <span className="font-semibold text-theme-textSecondary">{localAi.busy ? "đang suy nghĩ…" : localAi.loaded ? "đang nạp RAM" : "đang ngủ"}</span>
+                      <div className="flex items-center justify-between gap-2 text-xs bg-theme-background border-2 border-dashed border-theme-border rounded-lg p-2.5">
+                        <span className="font-bold text-[var(--income)] truncate">{localAi.modelName || "model.gguf"} ({Math.round((localAi.downloadedBytes || 0) / 1048576)} MB)</span>
+                        <span className="font-semibold text-theme-textSecondary shrink-0">{localAi.busy ? "đang suy nghĩ…" : localAi.loaded ? "đang nạp RAM" : "đang ngủ"}</span>
                       </div>
                       <div className="flex flex-wrap gap-2">
+                        <button onClick={() => { window.VinaGemini.local.pickFile(); }} className="game-btn-sm px-3 py-1.5 bg-theme-primary text-[var(--on-primary)] text-xs font-bold">Đổi file .gguf</button>
                         {localAi.loaded && !localAi.busy && (
                           <button onClick={() => { window.VinaGemini.local.unload(); setTimeout(() => setLocalAi(window.VinaGemini.local.status()), 300); showToast("Đã giải phóng RAM AI", "info"); }} className="game-btn-sm px-3 py-1.5 bg-theme-background text-xs font-bold">Giải phóng RAM</button>
                         )}
-                        <button onClick={() => { if (confirm("Xoá file model Qwen2.5-1.5B (~1 GB) khỏi máy?")) { window.VinaGemini.local.deleteModel(); setTimeout(() => setLocalAi(window.VinaGemini.local.status()), 300); showToast("Đã xoá model offline", "info"); } }} className="game-btn-sm px-3 py-1.5 bg-theme-background text-[var(--expense)] text-xs font-bold">Xoá model</button>
+                        <button onClick={() => { if (confirm("Xoá file model AI khỏi máy?")) { window.VinaGemini.local.deleteModel(); setTimeout(() => setLocalAi(window.VinaGemini.local.status()), 300); showToast("Đã xoá model offline", "info"); } }} className="game-btn-sm px-3 py-1.5 bg-theme-background text-[var(--expense)] text-xs font-bold">Xoá model</button>
                       </div>
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {localAi.error && <p className="text-xs font-bold text-[var(--expense)]">Lỗi tải: {localAi.error}</p>}
-                      <button onClick={() => { window.VinaGemini.local.download(); setTimeout(() => setLocalAi(window.VinaGemini.local.status()), 200); }} className="game-btn-sm px-4 py-2 bg-theme-primary text-[var(--on-primary)] text-xs font-bold">
-                        Tải Qwen2.5-1.5B (~986 MB)
-                      </button>
+                      {localAi.error && <p className="text-xs font-bold text-[var(--expense)]">Lỗi: {localAi.error}</p>}
+                      <div className="flex flex-wrap gap-2">
+                        <button onClick={() => { window.VinaGemini.local.pickFile(); }} className="game-btn-sm px-4 py-2 bg-theme-primary text-[var(--on-primary)] text-xs font-bold">
+                          Chọn file .gguf từ máy
+                        </button>
+                        <button onClick={() => { window.VinaGemini.local.download(); setTimeout(() => setLocalAi(window.VinaGemini.local.status()), 200); }} className="game-btn-sm px-3.5 py-2 bg-theme-background text-xs font-bold">
+                          Tải Qwen2.5-1.5B (~986 MB)
+                        </button>
+                      </div>
                     </div>
                   )}
                 </section>

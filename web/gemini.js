@@ -124,11 +124,7 @@
   var LOCAL_SYSTEM = [
     "Bạn là bộ trích xuất giao dịch tài chính cho app chi tiêu Spendy tại Việt Nam.",
     "Chỉ trả về DUY NHẤT một mảng JSON hợp lệ (không giải thích thêm, không markdown).",
-    "Mỗi phần tử gồm các trường:",
-    "id (string), is_transaction (boolean: true chỉ khi tiền ĐÃ biến động vào/ra tài khoản/ví/thẻ; false với OTP, quảng cáo, nhắc nợ, thất bại, chat),",
-    "amount (số nguyên VND, không lấy số dư), type ('EXPENSE' hoặc 'INCOME'),",
-    "category (chọn đúng 1 tên trong danh sách hạng mục), account (tên tài khoản khớp hoặc ngân hàng/ví),",
-    "note (ghi chú ngắn <= 60 ký tự), date ('YYYY-MM-DDTHH:mm'), confidence (0.0-1.0), reason (nếu is_transaction=false)."
+    "Mỗi phần tử gồm: id, is_transaction, amount, type ('EXPENSE'|'INCOME'), category, account, note, date ('YYYY-MM-DDTHH:mm'), confidence, reason."
   ].join("\n");
 
   function getKey() {
@@ -443,6 +439,7 @@
     isReady: isLocalReady,
     status: localStatus,
     download: function (url) { if (localSupported()) window.MaiBridge.downloadLocalModel(url || ""); },
+    pickFile: function () { if (localSupported() && window.MaiBridge.pickLocalModelFile) window.MaiBridge.pickLocalModelFile(); },
     cancelDownload: function () { if (localSupported()) window.MaiBridge.cancelLocalModelDownload(); },
     deleteModel: function () { if (localSupported()) window.MaiBridge.deleteLocalModel(); },
     unload: function () { if (localSupported()) window.MaiBridge.unloadLocalModel(); },

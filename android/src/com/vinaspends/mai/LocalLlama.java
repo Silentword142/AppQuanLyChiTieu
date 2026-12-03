@@ -1,6 +1,8 @@
 package com.vinaspends.mai;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -16,8 +18,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Chạy Qwen2.5-1.5B-Instruct (.gguf) 100% offline trên điện thoại qua llama.cpp (JNI).
- * File model được tải ngoài vào bộ nhớ trong của app (getFilesDir()/models/) để APK nhẹ.
+ * Chạy model .gguf (ví dụ spendy-qwen-0.5b.gguf hoặc Qwen2.5-1.5B) 100% offline trên điện thoại qua llama.cpp (JNI).
+ * Hỗ trợ:
+ *  - Nhập trực tiếp file .gguf từ bộ nhớ điện thoại (importModelFromUri)
+ *  - Tải ngoài từ URL vào bộ nhớ trong của app (getFilesDir()/models/)
  * Tự động giải phóng RAM sau 2 phút không dùng.
  */
 public class LocalLlama {
@@ -25,6 +29,9 @@ public class LocalLlama {
     public static final String DEFAULT_MODEL_URL =
             "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf";
 
+    private static final String PREFS = "spendy_local_llama";
+    private static final String KEY_MODEL_NAME = "active_model_name";
+    private static final long MIN_MODEL_BYTES = 50_000_000L;
     private static final long IDLE_UNLOAD_MS = 120_000L;
 
     private static final boolean nativeAvailable;
@@ -49,6 +56,7 @@ public class LocalLlama {
     }
 
     private final Context appCtx;
+    private final SharedPreferences prefs;
     private final ExecutorService inferExec = Executors.newSingleThreadExecutor();
     private final ExecutorService dlExec = Executors.newSingleThreadExecutor();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -76,21 +84,36 @@ public class LocalLlama {
 
     public LocalLlama(Context ctx) {
         this.appCtx = ctx.getApplicationContext();
+        this.prefs = this.appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
     public boolean isSupported() {
         return nativeAvailable;
     }
 
-    public File modelFile() {
+    private File modelsDir() {
         File dir = new File(appCtx.getFilesDir(), "models");
         if (!dir.exists()) dir.mkdirs();
-        return new File(dir, DEFAULT_MODEL_NAME);
+        return dir;
+    }
+
+    public String activeModelName() {
+        String name = prefs.getString(KEY_MODEL_NAME, DEFAULT_MODEL_NAME);
+        if (name == null || name.trim().isEmpty()) return DEFAULT_MODEL_NAME;
+        return name;
+    }
+
+    private void setActiveModelName(String name) {
+        prefs.edit().putString(KEY_MODEL_NAME, name).apply();
+    }
+
+    public File modelFile() {
+        return new File(modelsDir(), activeModelName());
     }
 
     public boolean isDownloaded() {
         File f = modelFile();
-        return f.exists() && f.length() > 100_000_000L;
+        return f.exists() && f.length() >= MIN_MODEL_BYTES;
     }
 
     public String statusJson() {
@@ -103,19 +126,88 @@ public class LocalLlama {
             o.put("busy", busy);
             o.put("downloaded", dl);
             o.put("downloading", downloading);
-            o.put("downloadedBytes", dl ? f.length() : downloadedBytes);
-            o.put("totalBytes", dl ? f.length() : totalBytes);
+            o.put("downloadedBytes", dl && !downloading ? f.length() : downloadedBytes);
+            o.put("totalBytes", dl && !downloading ? f.length() : totalBytes);
             int pct = 0;
-            if (dl) pct = 100;
+            if (dl && !downloading) pct = 100;
             else if (totalBytes > 0) pct = (int) Math.min(99, (downloadedBytes * 100L) / totalBytes);
             o.put("progress", pct);
-            o.put("modelName", DEFAULT_MODEL_NAME);
+            o.put("modelName", activeModelName());
             o.put("modelPath", f.getAbsolutePath());
             o.put("error", lastError == null ? JSONObject.NULL : lastError);
             return o.toString();
         } catch (Exception e) {
             return "{\"supported\":" + nativeAvailable + ",\"downloaded\":false}";
         }
+    }
+
+    private static String sanitizeName(String raw) {
+        String n = raw == null ? "" : raw.trim();
+        n = n.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (n.isEmpty()) n = "spendy-custom.gguf";
+        if (!n.toLowerCase().endsWith(".gguf")) n = n + ".gguf";
+        return n;
+    }
+
+    public void importModelFromUri(final Uri uri, final String displayName, final long expectedSize) {
+        if (uri == null || downloading) return;
+        dlCancel.set(false);
+        downloading = true;
+        lastError = null;
+        downloadedBytes = 0;
+        totalBytes = expectedSize > 0 ? expectedSize : 0;
+
+        final String safeName = sanitizeName(displayName);
+
+        dlExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                File dir = modelsDir();
+                File target = new File(dir, safeName);
+                File part = new File(dir, safeName + ".part");
+                InputStream in = null;
+                FileOutputStream out = null;
+                try {
+                    in = appCtx.getContentResolver().openInputStream(uri);
+                    if (in == null) throw new Exception("Không mở được file đã chọn");
+                    out = new FileOutputStream(part, false);
+                    byte[] buf = new byte[131072];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (dlCancel.get()) throw new Exception("Đã huỷ chép model");
+                        out.write(buf, 0, n);
+                        downloadedBytes += n;
+                    }
+                    out.flush();
+                    out.close();
+                    out = null;
+                    in.close();
+                    in = null;
+
+                    if (part.length() < MIN_MODEL_BYTES) {
+                        part.delete();
+                        throw new Exception("File không phải model GGUF hợp lệ (quá nhỏ)");
+                    }
+
+                    // Giải phóng model cũ & dọn file cũ khác tên để tiết kiệm bộ nhớ
+                    unload();
+                    File old = modelFile();
+                    if (old.exists() && !old.getName().equals(safeName)) old.delete();
+                    if (target.exists()) target.delete();
+                    if (!part.renameTo(target)) {
+                        throw new Exception("Không lưu được file model vào bộ nhớ app");
+                    }
+                    setActiveModelName(safeName);
+                } catch (Exception e) {
+                    lastError = e.getMessage();
+                    if (part.exists()) part.delete();
+                } finally {
+                    try { if (out != null) out.close(); } catch (Exception ignored) {}
+                    try { if (in != null) in.close(); } catch (Exception ignored) {}
+                    downloading = false;
+                }
+            }
+        });
     }
 
     public void downloadModel(final String customUrl) {
@@ -132,8 +224,9 @@ public class LocalLlama {
         dlExec.execute(new Runnable() {
             @Override
             public void run() {
-                File target = modelFile();
-                File part = new File(target.getParentFile(), DEFAULT_MODEL_NAME + ".part");
+                File dir = modelsDir();
+                File target = new File(dir, DEFAULT_MODEL_NAME);
+                File part = new File(dir, DEFAULT_MODEL_NAME + ".part");
                 HttpURLConnection conn = null;
                 InputStream in = null;
                 FileOutputStream out = null;
@@ -192,13 +285,17 @@ public class LocalLlama {
                         conn = null;
                         break;
                     }
-                    if (part.length() < 100_000_000L) {
+                    if (part.length() < MIN_MODEL_BYTES) {
                         throw new Exception("File tải về không hợp lệ");
                     }
+                    unload();
+                    File old = modelFile();
+                    if (old.exists() && !old.getName().equals(DEFAULT_MODEL_NAME)) old.delete();
                     if (target.exists()) target.delete();
                     if (!part.renameTo(target)) {
                         throw new Exception("Không lưu được file model");
                     }
+                    setActiveModelName(DEFAULT_MODEL_NAME);
                 } catch (Exception e) {
                     lastError = e.getMessage();
                 } finally {
@@ -233,10 +330,12 @@ public class LocalLlama {
             @Override
             public void run() {
                 if (nativeAvailable) nativeUnloadModel();
-                File f = modelFile();
-                if (f.exists()) f.delete();
-                File p = new File(f.getParentFile(), DEFAULT_MODEL_NAME + ".part");
-                if (p.exists()) p.delete();
+                File dir = modelsDir();
+                File[] files = dir.listFiles();
+                if (files != null) {
+                    for (File f : files) f.delete();
+                }
+                setActiveModelName(DEFAULT_MODEL_NAME);
                 downloadedBytes = 0;
                 totalBytes = 0;
                 lastError = null;
@@ -251,7 +350,7 @@ public class LocalLlama {
             return;
         }
         if (!isDownloaded()) {
-            if (cb != null) cb.onDone(requestId, null, "Chưa tải model Qwen2.5-1.5B");
+            if (cb != null) cb.onDone(requestId, null, "Chưa nạp file model .gguf");
             return;
         }
         uiHandler.removeCallbacks(idleUnloadTask);

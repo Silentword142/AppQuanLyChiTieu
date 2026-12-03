@@ -62,6 +62,7 @@ public class MainActivity extends Activity {
     private static volatile MainActivity live;
     private static volatile MainActivity current; // còn sống (kể cả khi khoá màn hình / chạy nền)
     private static final int REQ_MIC_LOCK = 44;
+    private static final int REQ_MODEL_FILE = 45;
     private boolean lockShown; // đang được phép hiện trên màn hình khoá (lượt "Mai ơi")
     private boolean assistActive; // đang trong một lượt gọi Trợ lý ảo (Assist / Quick Tile / Shortcut)
     private boolean pendingAssistLaunch; // vừa mở app từ Intent Trợ lý -> chờ web tải xong sẽ kích hoạt
@@ -637,6 +638,23 @@ public class MainActivity extends Activity {
             }
             pendingSave = null;
             callJs("window.onMaiFileSaved && window.onMaiFileSaved(" + ok + ")");
+        } else if (requestCode == REQ_MODEL_FILE && resultCode == RESULT_OK && data != null && data.getData() != null && localLlama != null) {
+            Uri uri = data.getData();
+            String name = "spendy-qwen-0.5b.gguf";
+            long size = 0;
+            android.database.Cursor c = null;
+            try {
+                c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE}, null, null, null);
+                if (c != null && c.moveToFirst()) {
+                    String n = c.getString(0);
+                    if (n != null && !n.trim().isEmpty()) name = n;
+                    size = c.getLong(1);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (c != null) try { c.close(); } catch (Exception ignored) {}
+            }
+            localLlama.importModelFromUri(uri, name, size);
         }
     }
 
@@ -853,6 +871,19 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public void downloadLocalModel(final String url) {
             if (localLlama != null) localLlama.downloadModel(url);
+        }
+
+        @JavascriptInterface public void pickLocalModelFile() {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    try {
+                        startActivityForResult(i, REQ_MODEL_FILE);
+                    } catch (ActivityNotFoundException ignored) {}
+                }
+            });
         }
 
         @JavascriptInterface public void cancelLocalModelDownload() {
