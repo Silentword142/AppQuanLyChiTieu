@@ -75,10 +75,12 @@ public class MainActivity extends Activity {
     private volatile String lastDeliveredAuthKey;
     private volatile ServerSocket googleAuthServer;
     private Object api33BackHandle;
+    private LocalLlama localLlama;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        localLlama = new LocalLlama(this);
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#DCECC8"));
         setContentView(web);
@@ -840,6 +842,54 @@ public class MainActivity extends Activity {
                 }
             }).start();
         }
+
+        @JavascriptInterface public boolean hasLocalAI() {
+            return localLlama != null && localLlama.isSupported();
+        }
+
+        @JavascriptInterface public String localAIStatus() {
+            return localLlama != null ? localLlama.statusJson() : "{\"supported\":false,\"downloaded\":false}";
+        }
+
+        @JavascriptInterface public void downloadLocalModel(final String url) {
+            if (localLlama != null) localLlama.downloadModel(url);
+        }
+
+        @JavascriptInterface public void cancelLocalModelDownload() {
+            if (localLlama != null) localLlama.cancelDownload();
+        }
+
+        @JavascriptInterface public void deleteLocalModel() {
+            if (localLlama != null) localLlama.deleteModel();
+        }
+
+        @JavascriptInterface public void unloadLocalModel() {
+            if (localLlama != null) localLlama.unload();
+        }
+
+        @JavascriptInterface public void runLocalAI(final String requestId, final String systemPrompt, final String userPrompt, final int maxTokens) {
+            if (localLlama == null) return;
+            localLlama.completeAsync(requestId, systemPrompt, userPrompt, maxTokens, new LocalLlama.ResultCallback() {
+                @Override public void onDone(String id, String text, String error) {
+                    deliverLocalAIResult(id, text, error);
+                }
+            });
+        }
+    }
+
+    private void deliverLocalAIResult(final String id, final String text, final String error) {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (web == null) return;
+                try {
+                    org.json.JSONObject payload = new org.json.JSONObject();
+                    payload.put("id", id);
+                    payload.put("text", text == null ? org.json.JSONObject.NULL : text);
+                    payload.put("error", error == null ? org.json.JSONObject.NULL : error);
+                    web.evaluateJavascript("window.__onLocalAIResult && window.__onLocalAIResult(" + payload.toString() + ");", null);
+                } catch (Throwable ignored) {}
+            }
+        });
     }
 
     /** Bảo vệ VerifyError trên Android < 13: chỉ nạp OnBackInvokedCallback khi SDK >= 33. */

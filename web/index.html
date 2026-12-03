@@ -3506,6 +3506,14 @@
       useEffect(() => { if (!gemStatus.busy) return; const id = setInterval(() => setGemStatus(s => ({ ...s })), 1000); return () => clearInterval(id); }, [gemStatus.busy]);
       const [gemTick, setGemTick] = useState(0);
       useEffect(() => { const id = setInterval(() => setGemTick(x => x + 1), 10000); const on = () => setGemTick(x => x + 1); window.addEventListener("online", on); return () => { clearInterval(id); window.removeEventListener("online", on); }; }, []);
+      const [localAi, setLocalAi] = useState(() => (window.VinaGemini && window.VinaGemini.local ? window.VinaGemini.local.status() : { supported: false, downloaded: false }));
+      useEffect(() => {
+        if (!window.VinaGemini || !window.VinaGemini.local || !window.VinaGemini.local.isSupported()) return;
+        const refresh = () => setLocalAi(window.VinaGemini.local.status());
+        refresh();
+        const id = setInterval(refresh, localAi.downloading ? 800 : 4000);
+        return () => clearInterval(id);
+      }, [localAi.downloading, gemTick]);
       const gemContext = () => {
         const { categories: cats, accounts: accs, maiSettings: st } = stateRef.current;
         const leaf = cats.filter(c => c && c.name && !cats.some(x => x && x.parent === c.name)).map(c => c.name);
@@ -3969,7 +3977,8 @@
           setGemStatus(s => ({ ...s, error: hasLoc.length ? null : "Chưa có Gemini API key — app đang dùng bộ phân tích trên máy." }));
           return;
         }
-        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        const canRunOffline = !!(window.VinaGemini.isOfflineCapable && window.VinaGemini.isOfflineCapable());
+        if (!canRunOffline && typeof navigator !== "undefined" && navigator.onLine === false) {
           if (ready.some(j => j.source === "notification") && now - oldest < 8000) {
             setGemStatus(s => ({ ...s, error: "Đang mất mạng – chờ chút rồi chuyển sang phân tích trên máy." }));
             const t = setTimeout(() => setGemTick(x => x + 1), 8000 - (now - oldest) + 200);
@@ -5539,8 +5548,8 @@
         setIsOcrScanning(true);
         showToast(files.length > 1 ? `Đang phân tích ${files.length} ảnh giao dịch...` : "Đang phân tích ảnh giao dịch...", "info");
         try {
-          // Ưu tiên Gemini đọc ảnh (hỗ trợ 1 hoặc nhiều ảnh cùng lúc); lỗi / mất mạng thì đọc chữ trên máy
-          if (window.VinaGemini && window.VinaGemini.hasKey() && navigator.onLine !== false) {
+          // Ưu tiên AI trên máy (OCR + Qwen2.5) hoặc Gemini đọc ảnh; lỗi thì đọc chữ thuần
+          if (window.VinaGemini && window.VinaGemini.hasKey() && ((window.VinaGemini.isOfflineCapable && window.VinaGemini.isOfflineCapable()) || navigator.onLine !== false)) {
             try {
               const n = await gemAnalyzeImages(files);
               if (n > 0) setIsAddTxModalOpen(false);
@@ -7247,6 +7256,52 @@
                           <button onClick={() => maiUndo(l)} className="game-btn-sm px-2.5 py-1 bg-theme-background text-xs font-bold text-theme-primary">Hoàn tác</button>
                         </div>
                       ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* AI Offline trên máy (llama.cpp + Qwen2.5-1.5B) */}
+                <section className="retro-card bg-theme-surface rounded-xl p-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Icon name="btn-sparkles" anim="sparkle" className="w-5 h-5" />
+                    <h3 className="font-display text-2xl text-theme-textPrimary flex-1">AI Offline trên máy</h3>
+                    <span className="font-pixel text-[14px] px-2 py-0.5 rounded bg-[var(--income)] text-white border border-[var(--ink)]">100% OFFLINE</span>
+                  </div>
+                  <p className="text-xs text-theme-textSecondary leading-relaxed">
+                    Chạy <b>Qwen2.5-1.5B-Instruct (.gguf)</b> trực tiếp qua <b>llama.cpp</b> trên điện thoại (kết hợp OCR đọc ảnh). Không gửi dữ liệu ra ngoài, không cần API key.
+                  </p>
+                  {!localAi.supported ? (
+                    <p className="text-xs font-bold text-theme-textSecondary">Chỉ khả dụng trên bản APK Android (arm64-v8a).</p>
+                  ) : localAi.downloading ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs font-bold text-theme-textPrimary">
+                        <span>Đang tải model… {localAi.progress || 0}%</span>
+                        <span className="tabular">{Math.round((localAi.downloadedBytes || 0) / 1048576)} / {localAi.totalBytes ? Math.round(localAi.totalBytes / 1048576) : "~986"} MB</span>
+                      </div>
+                      <div className="w-full h-3 rounded-full bg-theme-background border-2 border-[var(--ink)] overflow-hidden">
+                        <div className="h-full bg-[var(--income)] transition-all" style={{ width: `${Math.min(100, localAi.progress || 0)}%` }} />
+                      </div>
+                      <button onClick={() => { window.VinaGemini.local.cancelDownload(); setLocalAi(window.VinaGemini.local.status()); }} className="game-btn-sm px-3 py-1.5 bg-theme-background text-xs font-bold">Huỷ tải</button>
+                    </div>
+                  ) : localAi.downloaded ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs bg-theme-background border-2 border-dashed border-theme-border rounded-lg p-2.5">
+                        <span className="font-bold text-[var(--income)]">Đã sẵn sàng ({Math.round((localAi.downloadedBytes || 0) / 1048576)} MB)</span>
+                        <span className="font-semibold text-theme-textSecondary">{localAi.busy ? "đang suy nghĩ…" : localAi.loaded ? "đang nạp RAM" : "đang ngủ"}</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {localAi.loaded && !localAi.busy && (
+                          <button onClick={() => { window.VinaGemini.local.unload(); setTimeout(() => setLocalAi(window.VinaGemini.local.status()), 300); showToast("Đã giải phóng RAM AI", "info"); }} className="game-btn-sm px-3 py-1.5 bg-theme-background text-xs font-bold">Giải phóng RAM</button>
+                        )}
+                        <button onClick={() => { if (confirm("Xoá file model Qwen2.5-1.5B (~1 GB) khỏi máy?")) { window.VinaGemini.local.deleteModel(); setTimeout(() => setLocalAi(window.VinaGemini.local.status()), 300); showToast("Đã xoá model offline", "info"); } }} className="game-btn-sm px-3 py-1.5 bg-theme-background text-[var(--expense)] text-xs font-bold">Xoá model</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {localAi.error && <p className="text-xs font-bold text-[var(--expense)]">Lỗi tải: {localAi.error}</p>}
+                      <button onClick={() => { window.VinaGemini.local.download(); setTimeout(() => setLocalAi(window.VinaGemini.local.status()), 200); }} className="game-btn-sm px-4 py-2 bg-theme-primary text-[var(--on-primary)] text-xs font-bold">
+                        Tải Qwen2.5-1.5B (~986 MB)
+                      </button>
                     </div>
                   )}
                 </section>

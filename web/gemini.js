@@ -1,16 +1,12 @@
-// Gemini đọc thông báo ngân hàng / ví và trả về giao dịch – dùng các model MIỄN PHÍ của Google AI Studio.
-// Việc rất đơn giản nên ưu tiên model nhẹ (Flash-Lite: nhanh, hạn mức miễn phí rộng). Model nào hết lượt / quá tải
-// thì tự chuyển sang model kế tiếp – mỗi model có hạn mức miễn phí riêng nên cộng lại được nhiều lượt hơn.
-// Key: ưu tiên key anh nhập trong Cài đặt (localStorage), không có thì dùng key cài sẵn lúc đóng gói APK (config.js).
-// File config.js được tạo lúc build từ file .gemini.key (đã gitignore) – KHÔNG bao giờ đưa key lên GitHub.
+// Bộ phân tích giao dịch AI cho Spendy:
+// 1) Ưu tiên AI Offline 100% trên điện thoại: llama.cpp (JNI) + Qwen2.5-1.5B-Instruct (.gguf) tải ngoài + web/ocr.js cho ảnh.
+// 2) Dự phòng (trên Web hoặc khi chưa tải model offline): Gemini API (nếu có key).
 (function () {
   var MODELS = [
     { id: "gemini-3.1-flash-lite", label: "3.1 Flash-Lite", thinking: { thinkingLevel: "minimal" }, timeout: 60000 },
     { id: "gemini-3.5-flash-lite", label: "3.5 Flash-Lite", thinking: { thinkingLevel: "low" }, timeout: 60000 },
     { id: "gemini-3.8-flash", label: "3.8 Flash", thinking: { thinkingLevel: "medium" }, timeout: 240000 },
   ];
-  // Ảnh hoá đơn/biên lai: thử thật 25/11/2026 với hoá đơn quán, biên lai CK và lịch sử GD – 3.5 Flash-Lite (thinking medium)
-  // đọc đúng hết số tiền, ngày giờ, chiều thu/chi trong 1–6 giây; 3.8 Flash hay quá tải (503) nên để dự phòng, chờ tối đa 90 giây.
   var IMAGE_MODELS = [
     { id: "gemini-3.5-flash-lite", label: "3.5 Flash-Lite", thinking: { thinkingLevel: "medium" }, timeout: 90000 },
     { id: "gemini-3.8-flash", label: "3.8 Flash", thinking: { thinkingLevel: "medium" }, timeout: 90000 },
@@ -18,17 +14,131 @@
   ];
   var MODEL = MODELS[0].id;
   var BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
-  // model đang hết lượt -> bỏ qua tới thời điểm này (lưu lại để mở app lại không gọi thừa)
   function blocked() { try { return JSON.parse(localStorage.getItem("vina_gem_blocked") || "{}"); } catch (e) { return {}; } }
   function block(id, ms) { try { var b = blocked(); b[id] = Date.now() + ms; localStorage.setItem("vina_gem_blocked", JSON.stringify(b)); } catch (e) {} }
   var lastModel = null;
+
+  // ---------- Local AI (llama.cpp + Qwen2.5-1.5B-Instruct .gguf) ----------
+  var localPending = {};
+  var localSeq = 0;
+
+  window.__onLocalAIResult = function (payload) {
+    if (!payload || !payload.id) return;
+    var cb = localPending[payload.id];
+    if (!cb) return;
+    delete localPending[payload.id];
+    if (payload.error) {
+      cb.reject(Object.assign(new Error(payload.error), { code: "local_ai" }));
+    } else {
+      cb.resolve(payload.text || "");
+    }
+  };
+
+  function localSupported() {
+    return !!(window.MaiBridge && window.MaiBridge.hasLocalAI && window.MaiBridge.hasLocalAI());
+  }
+
+  function localStatus() {
+    if (!localSupported()) return { supported: false, downloaded: false, loaded: false, busy: false, downloading: false, progress: 0 };
+    try {
+      return JSON.parse(window.MaiBridge.localAIStatus() || "{}");
+    } catch (e) {
+      return { supported: true, downloaded: false };
+    }
+  }
+
+  function isLocalReady() {
+    var st = localStatus();
+    return !!(st.supported && st.downloaded);
+  }
+
+  function callLocalAI(systemPrompt, userPrompt, maxTokens, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      if (!isLocalReady()) {
+        return reject(Object.assign(new Error("Chưa tải model AI offline"), { code: "no_key" }));
+      }
+      var id = "loc_" + (++localSeq) + "_" + Date.now();
+      var timer = setTimeout(function () {
+        if (localPending[id]) {
+          delete localPending[id];
+          reject(Object.assign(new Error("AI trên máy xử lý quá lâu"), { code: "timeout" }));
+        }
+      }, timeoutMs || 60000);
+      localPending[id] = {
+        resolve: function (txt) { clearTimeout(timer); resolve(txt); },
+        reject: function (err) { clearTimeout(timer); reject(err); }
+      };
+      try {
+        window.MaiBridge.runLocalAI(id, systemPrompt, userPrompt, maxTokens || 512);
+      } catch (e) {
+        clearTimeout(timer);
+        delete localPending[id];
+        reject(Object.assign(new Error(e.message || "Lỗi gọi llama.cpp"), { code: "local_ai" }));
+      }
+    });
+  }
+
+  function extractJsonArray(raw) {
+    var s = String(raw || "").trim();
+    // Bỏ markdown code fence nếu model sinh ra
+    s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    try {
+      var parsed = JSON.parse(s);
+      return Array.isArray(parsed) ? parsed : [parsed];
+    } catch (e) {}
+    var a1 = s.indexOf("["), a2 = s.lastIndexOf("]");
+    if (a1 !== -1 && a2 > a1) {
+      try {
+        var arr = JSON.parse(s.slice(a1, a2 + 1));
+        if (Array.isArray(arr)) return arr;
+      } catch (e2) {}
+    }
+    var o1 = s.indexOf("{"), o2 = s.lastIndexOf("}");
+    if (o1 !== -1 && o2 > o1) {
+      try {
+        var obj = JSON.parse(s.slice(o1, o2 + 1));
+        return [obj];
+      } catch (e3) {}
+    }
+    throw Object.assign(new Error("AI trả về dữ liệu không đúng JSON"), { code: "parse" });
+  }
+
+  function normalizeItems(arr, defaultIdPrefix) {
+    return (arr || []).map(function (g, idx) {
+      if (!g || typeof g !== "object") return { id: (defaultIdPrefix || "x") + (idx + 1), is_transaction: false };
+      if (!g.id) g.id = (defaultIdPrefix || "x") + (idx + 1);
+      g.is_transaction = !!g.is_transaction;
+      if (g.amount != null) {
+        var n = typeof g.amount === "number" ? g.amount : parseInt(String(g.amount).replace(/[^\d-]/g, ""), 10);
+        g.amount = isFinite(n) ? Math.abs(Math.round(n)) : 0;
+      }
+      if (g.type) {
+        var tp = String(g.type).toUpperCase();
+        g.type = tp === "INCOME" || tp === "THU" ? "INCOME" : "EXPENSE";
+      }
+      if (typeof g.confidence !== "number") g.confidence = g.is_transaction ? 0.85 : 0.9;
+      return g;
+    });
+  }
+
+  var LOCAL_SYSTEM = [
+    "Bạn là bộ trích xuất giao dịch tài chính cho app chi tiêu Spendy tại Việt Nam.",
+    "Chỉ trả về DUY NHẤT một mảng JSON hợp lệ (không giải thích thêm, không markdown).",
+    "Mỗi phần tử gồm các trường:",
+    "id (string), is_transaction (boolean: true chỉ khi tiền ĐÃ biến động vào/ra tài khoản/ví/thẻ; false với OTP, quảng cáo, nhắc nợ, thất bại, chat),",
+    "amount (số nguyên VND, không lấy số dư), type ('EXPENSE' hoặc 'INCOME'),",
+    "category (chọn đúng 1 tên trong danh sách hạng mục), account (tên tài khoản khớp hoặc ngân hàng/ví),",
+    "note (ghi chú ngắn <= 60 ký tự), date ('YYYY-MM-DDTHH:mm'), confidence (0.0-1.0), reason (nếu is_transaction=false)."
+  ].join("\n");
 
   function getKey() {
     try { var k = localStorage.getItem("vina_gemini_key"); if (k && k.trim()) return k.trim(); } catch (e) {}
     return (window.VINA_CONFIG && window.VINA_CONFIG.geminiKey) || "";
   }
-  function hasKey() { return !!getKey(); }
+  function hasKey() { return isLocalReady() || !!getKey(); }
+  function isOfflineCapable() { return isLocalReady(); }
   function keySource() {
+    if (isLocalReady()) return "local";
     try { if ((localStorage.getItem("vina_gemini_key") || "").trim()) return "custom"; } catch (e) {}
     return window.VINA_CONFIG && window.VINA_CONFIG.geminiKey ? "built-in" : "none";
   }
@@ -100,12 +210,11 @@
     if (ctx.rules && ctx.rules.trim()) lines.push("ĐIỀU NGƯỜI DÙNG DẶN:\n" + ctx.rules.trim());
     if (ctx.examples && ctx.examples.length) {
       lines.push("CÁC LẦN NGƯỜI DÙNG ĐÃ SỬA (làm theo y hệt khi gặp lại):");
-      ctx.examples.forEach(function (e) { lines.push("- \"" + e.text + "\" → " + (e.ignore ? "KHÔNG phải giao dịch cần ghi, bỏ qua (is_transaction=false)" : e.category + (e.type === "INCOME" ? " (thu)" : " (chi)"))); });
+      ctx.examples.slice(0, 12).forEach(function (e) { lines.push("- \"" + e.text + "\" → " + (e.ignore ? "KHÔNG phải giao dịch cần ghi, bỏ qua (is_transaction=false)" : e.category + (e.type === "INCOME" ? " (thu)" : " (chi)"))); });
     }
     return lines;
   }
 
-  // Câu nói: "Mai ơi, nãy anh chi hết 45k tiền mặt ăn trưa"
   function speechPrompt(text, ctx, alts) {
     var lines = contextLines(ctx);
     var now = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }).slice(0, 16);
@@ -127,7 +236,6 @@
     return lines.join("\n");
   }
 
-  // Ảnh chụp màn hình: biên lai chuyển khoản, lịch sử giao dịch, hoá đơn, thông báo...
   function imagePrompt(ctx) {
     var lines = contextLines(ctx);
     var now = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }).slice(0, 16);
@@ -135,20 +243,14 @@
     lines.push("");
     lines.push("ẢNH ĐÍNH KÈM là ảnh chụp màn hình điện thoại hoặc ảnh chụp hoá đơn/biên lai.");
     lines.push("Liệt kê TỪNG giao dịch tiền nhìn thấy trong ảnh (ảnh lịch sử giao dịch có thể có nhiều dòng; biên lai/hoá đơn thường chỉ 1 giao dịch – lấy TỔNG TIỀN phải trả, không lấy từng món).");
-    lines.push("Ảnh chụp THANH THÔNG BÁO, danh sách thông báo hoặc tin nhắn SMS ngân hàng: MỖI thông báo biến động số dư là MỘT giao dịch riêng. Liệt kê ĐỦ TẤT CẢ, kể cả các thông báo cùng số tiền hoặc bị che một phần; mỗi thông báo lấy ngày giờ của chính nó (giờ trong nội dung, hoặc '5 phút trước'/'08:12' bên cạnh tên app).");
-    lines.push("Ảnh LỊCH SỬ GIAO DỊCH thường có TIÊU ĐỀ NGÀY (ví dụ '24/11/2026', 'Hôm nay', 'Thứ Hai, 22/11') đứng riêng một dòng phía trên một nhóm giao dịch: mọi dòng bên dưới tiêu đề đó (cho tới tiêu đề kế tiếp) đều thuộc NGÀY ĐÓ. Không có giờ thì dùng 12:00. TUYỆT ĐỐI không dùng ngày hôm nay cho các dòng này.");
     lines.push("Đặt id lần lượt img1, img2, ... Đọc kỹ dấu +/-, chữ 'nhận', 'chuyển', 'thanh toán' để biết thu hay chi. Số dư, hạn mức, mã giao dịch, số tài khoản, số điện thoại KHÔNG phải số tiền giao dịch.");
-    lines.push("Cách đọc số tiền Việt Nam: dấu chấm hoặc dấu phẩy giữa các nhóm 3 chữ số là dấu NGĂN CÁCH HÀNG NGHÌN ('1.250.000' = '1,250,000' = 1250000; '85.000đ' = 85000). Không có số lẻ xu với VND. Đếm đủ số chữ số, đừng bỏ sót số 0.");
-    lines.push("Hoá đơn/bill nhà hàng, siêu thị: lấy dòng TỔNG CỘNG / THÀNH TIỀN / TỔNG THANH TOÁN / KHÁCH PHẢI TRẢ cuối cùng (đã gồm VAT, phí phục vụ, trừ giảm giá). KHÔNG lấy 'Tiền khách đưa' hay 'Tiền thối lại'.");
     lines.push("amount_text: chép nguyên văn số tiền như trong ảnh. amount phải đúng bằng con số đó (đã quy đổi VND nếu là ngoại tệ).");
     lines.push("note: tên cửa hàng/người nhận/người chuyển hoặc nội dung chuyển khoản trong ảnh.");
-    lines.push("date: BẮT BUỘC đọc kỹ ngày và giờ giao dịch trên biên lai/hoá đơn/dòng lịch sử (ví dụ '14:25 - 22/11/2026', '22/11/2026 08:30:15', '20:05') và trả về đúng định dạng YYYY-MM-DDTHH:mm (24h, giờ Việt Nam). Nếu ảnh chỉ có giờ HH:mm mà không ghi ngày thì lấy ngày từ HÔM NAY; nếu chỉ có ngày mà không có giờ thì dùng 12:00; nếu không thấy cả ngày lẫn giờ thì dùng BÂY GIỜ.");
+    lines.push("date: đọc kỹ ngày và giờ giao dịch trên biên lai/hoá đơn/dòng lịch sử và trả về dạng YYYY-MM-DDTHH:mm.");
     lines.push("Nếu ảnh không có giao dịch nào thì trả về 1 phần tử id=img1, is_transaction=false và ghi lý do.");
     return lines.join("\n");
   }
 
-  // Gemini 3 trở lên: Google khuyên giữ temperature mặc định 1.0 (hạ thấp dễ bị lặp / kém chính xác) nên không đặt.
-  // Ảnh: mediaResolution HIGH (1120 token/ảnh) – mức Google khuyên cho ảnh, đọc chữ số nhỏ rõ hơn.
   async function callModel(m, key, userParts, opts) {
     var gen = {
       thinkingConfig: m.thinking,
@@ -172,14 +274,12 @@
         signal: ctl.signal,
       });
     } catch (e) {
-      // Lỗi 503 (quá tải) của Google không kèm header CORS nên trình duyệt chỉ báo "lỗi mạng"
       throw Object.assign(new Error(e && e.name === "AbortError" ? "Gemini trả lời quá lâu" : (navigator.onLine === false ? "Đang mất mạng" : "Gemini đang quá tải hoặc mạng chập chờn")), { code: navigator.onLine === false ? "offline" : "network" });
     } finally { clearTimeout(timer); }
     var data = null;
     try { data = await res.json(); } catch (e) {}
     if (!res.ok) {
       var msg = (data && data.error && data.error.message) || ("HTTP " + res.status);
-      // Hết lượt (429): Google cho biết bao lâu nữa được gọi lại ("retryDelay": "11330s" / "Please retry in 3h9m50s")
       var retryMs = 0;
       try { (data.error.details || []).forEach(function (d) { if (d && d.retryDelay) retryMs = Math.max(retryMs, parseFloat(d.retryDelay) * 1000 || 0); }); } catch (x) {}
       var rm = /retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/i.exec(msg);
@@ -195,22 +295,63 @@
     return Array.isArray(arr) ? arr : [arr];
   }
 
-  // items: [{ id, packageName, title, text, postTime }] -> [{ id, is_transaction, amount, type, ... }]
-  function analyze(items, ctx) { return run([{ text: buildPrompt(items, ctx || {}) }]); }
+  async function analyze(items, ctx) {
+    if (isLocalReady()) {
+      var raw = await callLocalAI(LOCAL_SYSTEM, buildPrompt(items, ctx || {}), 512, 90000);
+      lastModel = "qwen2.5-1.5b-local";
+      try { localStorage.setItem("vina_gem_last_model", lastModel); } catch (e) {}
+      return normalizeItems(extractJsonArray(raw));
+    }
+    return run([{ text: buildPrompt(items, ctx || {}) }]);
+  }
 
-  function analyzeSpeech(text, ctx, alts) { return run([{ text: speechPrompt(text, ctx || {}, alts) }]); }
+  async function analyzeSpeech(text, ctx, alts) {
+    if (isLocalReady()) {
+      var raw = await callLocalAI(LOCAL_SYSTEM, speechPrompt(text, ctx || {}, alts), 384, 60000);
+      lastModel = "qwen2.5-1.5b-local";
+      try { localStorage.setItem("vina_gem_last_model", lastModel); } catch (e) {}
+      return normalizeItems(extractJsonArray(raw), "v");
+    }
+    return run([{ text: speechPrompt(text, ctx || {}, alts) }]);
+  }
 
-  // image: { mimeType, data (base64) } -> [{ id: img1.., is_transaction, amount, ... }]
-  function analyzeImage(image, ctx) {
-    // Ảnh đặt trước, câu lệnh sau (theo hướng dẫn của Google cho prompt 1 ảnh)
+  async function ocrExtractText(file) {
+    if (!window.Tesseract) throw Object.assign(new Error("Chưa tải xong thư viện OCR"), { code: "ocr" });
+    var ocrOpts = window.VINA_OFFLINE_OCR ? Object.assign({}, window.VINA_OFFLINE_OCR, { logger: function () {} }) : { logger: function () {} };
+    if (window.VinaOCR && window.VinaOCR.scan) {
+      var res = await window.VinaOCR.scan(file, window.Tesseract, ocrOpts);
+      return (res && res.text) ? String(res.text) : "";
+    }
+    var r = await window.Tesseract.recognize(file, "vie+eng", ocrOpts);
+    return (r && r.data && r.data.text) ? String(r.data.text) : "";
+  }
+
+  async function analyzeImage(image, ctx) {
+    if (isLocalReady()) {
+      if (!image || !image.file) throw Object.assign(new Error("Thiếu file ảnh để OCR"), { code: "ocr" });
+      var ocrText = (await ocrExtractText(image.file)).trim();
+      if (!ocrText) {
+        return [{ id: "img1", is_transaction: false, reason: "Không đọc được chữ trong ảnh" }];
+      }
+      var lines = contextLines(ctx || {});
+      var now = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }).slice(0, 16);
+      lines.push("BÂY GIỜ: " + now);
+      lines.push("");
+      lines.push("VĂN BẢN OCR ĐỌC TỪ ẢNH HOÁ ĐƠN / BIÊN LAI / LỊCH SỬ GIAO DỊCH:");
+      lines.push(ocrText.slice(0, 1500));
+      lines.push("");
+      lines.push("Trích xuất giao dịch từ văn bản trên, đặt id lần lượt img1, img2... Nếu là hoá đơn nhiều món chỉ lấy 1 giao dịch TỔNG THANH TOÁN. Trả về mảng JSON.");
+      var raw = await callLocalAI(LOCAL_SYSTEM, lines.join("\n"), 512, 90000);
+      lastModel = "qwen2.5-1.5b-local+ocr";
+      try { localStorage.setItem("vina_gem_last_model", lastModel); } catch (e) {}
+      return normalizeItems(extractJsonArray(raw), "img").map(checkImageAmount);
+    }
     return run([{ inline_data: { mime_type: image.mimeType, data: image.data } }, { text: imagePrompt(ctx || {}) }], { models: IMAGE_MODELS, mediaResolution: "MEDIA_RESOLUTION_HIGH" })
       .then(function (arr) { return arr.map(checkImageAmount); });
   }
 
-  // Đối chiếu số tiền model trả về với số chép nguyên văn từ ảnh; lệch thì tin con số đọc được và hạ độ chắc chắn
   function parseVnd(t) {
     var s = String(t || "").toLowerCase();
-    // chỉ đối chiếu khi là số VND viết đầy đủ (bỏ qua ngoại tệ, '45k', '1,5tr'... để model tự quy đổi)
     if (/[a-zà-ỹ$€¥£]/.test(s.replace(/vnd|vnđ|đ|₫/g, ""))) return null;
     var nums = s.replace(/\s+/g, "").match(/\d[\d.,]*/g);
     if (!nums || nums.length !== 1 || !/^\d{1,3}(?:([.,])\d{3}(?:\1\d{3})*)?$|^\d+$/.test(nums[0].replace(/[.,]$/, ""))) return null;
@@ -227,9 +368,11 @@
     return g;
   }
 
-  // Thu nhỏ ảnh (tối đa 2560px, JPEG chất lượng cao để chữ số nhỏ vẫn nét) cho nhanh và đỡ tốn lượt
   function prepareImage(file) {
     return new Promise(function (resolve, reject) {
+      if (isLocalReady()) {
+        return resolve({ file: file, mimeType: file.type || "image/jpeg", data: "" });
+      }
       var url = URL.createObjectURL(file);
       var img = new Image();
       img.onload = function () {
@@ -240,7 +383,7 @@
           var g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
           var d = c.toDataURL("image/jpeg", 0.92);
           URL.revokeObjectURL(url);
-          resolve({ mimeType: "image/jpeg", data: d.slice(d.indexOf(",") + 1) });
+          resolve({ file: file, mimeType: "image/jpeg", data: d.slice(d.indexOf(",") + 1) });
         } catch (e) { URL.revokeObjectURL(url); reject(e); }
       };
       img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("Không đọc được ảnh")); };
@@ -251,7 +394,7 @@
   async function run(userParts, opts) {
     var list = (opts && opts.models) || MODELS;
     var key = getKey();
-    if (!key) throw Object.assign(new Error("Chưa có Gemini API key"), { code: "no_key" });
+    if (!key) throw Object.assign(new Error("Chưa tải model AI offline hoặc chưa có Gemini API key"), { code: "no_key" });
     var b = blocked(), now = Date.now(), last = null, soonest = Infinity;
     for (var i = 0; i < list.length; i++) {
       var m = list[i];
@@ -260,7 +403,6 @@
         var out;
         try { out = await callModel(m, key, userParts, opts); }
         catch (e1) {
-          // model nào chưa nhận mediaResolution thì gửi lại không kèm tuỳ chọn này
           if (opts && opts.mediaResolution && e1.status === 400 && /media.?resolution/i.test(e1.message)) out = await callModel(m, key, userParts, null);
           else throw e1;
         }
@@ -270,7 +412,6 @@
       } catch (e) {
         last = e;
         if (e.code === "bad_key" || e.code === "offline") throw e;
-        // hết lượt: khoá model này tới khi Google cho gọi lại; quá tải / lỗi khác: tạm né 2 phút; model bị gỡ: né 30 ngày
         var wait = e.code === "quota" ? (e.retryMs || (e.daily ? 3 * 3600000 : 60000)) : e.code === "gone" ? 30 * 86400000 : 120000;
         block(m.id, wait);
         soonest = Math.min(soonest, wait);
@@ -285,7 +426,8 @@
 
   function explain(e) {
     var c = e && e.code;
-    if (c === "no_key") return "Chưa có Gemini API key. Nhập key ở mục Cài đặt Gemini.";
+    if (c === "no_key") return "Chưa tải model AI offline (Qwen2.5-1.5B) ở mục Cài đặt.";
+    if (c === "local_ai" || c === "timeout" || c === "parse" || c === "ocr") return (e && e.message) || "AI offline chưa xử lý được.";
     if (c === "bad_key") return "Gemini từ chối key (sai hoặc đã bị khoá). Kiểm tra lại key.";
     var t = e && e.retryMs ? (e.retryMs >= 3600000 ? Math.floor(e.retryMs / 3600000) + " giờ " + Math.round((e.retryMs % 3600000) / 60000) + " phút" : Math.max(1, Math.round(e.retryMs / 60000)) + " phút") : "";
     if (e && e.allModels && c !== "no_key") return "Cả 3 model Gemini miễn phí đang hết lượt hoặc quá tải." + (t ? " App tự gửi lại sau " + t + "." : " App tự thử lại sau.");
@@ -296,5 +438,31 @@
     return (e && e.message) || "Lỗi không rõ";
   }
 
-  window.VinaGemini = { MODEL: MODEL, MODELS: MODELS, lastModel: function () { try { return localStorage.getItem("vina_gem_last_model") || lastModel; } catch (e) { return lastModel; } }, blockedUntil: blocked, analyze: analyze, analyzeImage: analyzeImage, analyzeSpeech: analyzeSpeech, checkImageAmount: checkImageAmount, prepareImage: prepareImage, hasKey: hasKey, keySource: keySource, explain: explain, buildPrompt: buildPrompt };
+  var localApi = {
+    isSupported: localSupported,
+    isReady: isLocalReady,
+    status: localStatus,
+    download: function (url) { if (localSupported()) window.MaiBridge.downloadLocalModel(url || ""); },
+    cancelDownload: function () { if (localSupported()) window.MaiBridge.cancelLocalModelDownload(); },
+    deleteModel: function () { if (localSupported()) window.MaiBridge.deleteLocalModel(); },
+    unload: function () { if (localSupported()) window.MaiBridge.unloadLocalModel(); },
+  };
+
+  window.VinaGemini = {
+    MODEL: MODEL,
+    MODELS: MODELS,
+    local: localApi,
+    isOfflineCapable: isOfflineCapable,
+    lastModel: function () { try { return localStorage.getItem("vina_gem_last_model") || lastModel; } catch (e) { return lastModel; } },
+    blockedUntil: blocked,
+    analyze: analyze,
+    analyzeImage: analyzeImage,
+    analyzeSpeech: analyzeSpeech,
+    checkImageAmount: checkImageAmount,
+    prepareImage: prepareImage,
+    hasKey: hasKey,
+    keySource: keySource,
+    explain: explain,
+    buildPrompt: buildPrompt,
+  };
 })();

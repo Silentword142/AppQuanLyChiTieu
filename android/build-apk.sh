@@ -71,6 +71,11 @@ echo "→ đóng gói"
 aapt package -f -M "$OUT/AndroidManifest.xml" -S res -A "$OUT/assets" -I "$SDK_JAR" \
   -0 traineddata -0 wasm -0 woff2 -F "$OUT/unsigned.apk"
 (cd "$OUT/dex" && aapt add ../unsigned.apk classes.dex >/dev/null)
+if [ -d jniLibs ] && compgen -G "jniLibs/*/*.so" >/dev/null; then
+  mkdir -p "$OUT/lib"
+  cp -r jniLibs/* "$OUT/lib/"
+  (cd "$OUT" && aapt add unsigned.apk lib/*/*.so >/dev/null)
+fi
 zipalign -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 if [ ! -f "$KEYSTORE" ]; then
