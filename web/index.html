@@ -582,6 +582,16 @@
     .toast-in { animation: toastIn .55s var(--ease-spring) both; }
     .toast-bar { position: absolute; left: 10px; right: 10px; bottom: 4px; height: 3px; border-radius: 2px; background: currentColor; opacity: .35; transform-origin: left; animation: toastBar 4s linear both; }
 
+    /* Kéo thả sắp xếp hạng mục: nút cầm ⋮⋮ kiểu pixel + thẻ đang được nhấc lên */
+    .sort-grip { touch-action: none; cursor: grab; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; border-radius: 6px; color: var(--ink); opacity: .55; -webkit-user-select: none; user-select: none; }
+    .sort-grip:hover, .sort-grip:focus-visible { opacity: 1; background: color-mix(in srgb, var(--ink) 10%, transparent); }
+    .sort-grip i { display: block; width: 4px; height: 4px; background: currentColor; box-shadow: 6px 0 0 currentColor, 0 6px 0 currentColor, 6px 6px 0 currentColor, 0 12px 0 currentColor, 6px 12px 0 currentColor; margin-right: 6px; margin-bottom: 12px; }
+    .sort-lifted { position: relative; z-index: 30; transform: scale(1.025) rotate(-.6deg); background-color: #FFF1B8 !important; border-color: var(--ink) !important; border-style: dashed !important; box-shadow: inset 0 -4px 0 rgba(74,51,80,.22), 0 8px 0 rgba(74,51,80,.18) !important; transition: transform .12s ease; }
+    .sort-lifted .sort-grip { opacity: 1; cursor: grabbing; }
+    body.sort-dragging, body.sort-dragging * { cursor: grabbing !important; -webkit-user-select: none !important; user-select: none !important; }
+    .sort-move { animation: sortNudge .18s ease-out; }
+    @keyframes sortNudge { from { transform: translateY(var(--sort-dy, 0)); } to { transform: none; } }
+
     /* ======================= MOTION ======================= */
     @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
     @keyframes fadeOut { from { opacity: 1; } to { opacity: 0; } }
@@ -1681,6 +1691,81 @@
     };
     const PIE_COLORS = ["#FF8674", "#48A999", "#F5C249", "#F2789F", "#3FB984", "#8B78E6", "#FFA45B", "#E85D75", "#E885B5", "#5EC28E", "#6EA8FE", "#8E84A6"];
 
+
+    // ===== Kéo thả sắp xếp (cảm ứng + chuột) =====
+    // Giữ nút ⋮⋮ (.sort-grip) rồi kéo. Các phần tử cùng nhóm mang data-sort-group + data-sort-id.
+    // onPreview(newIds) được gọi liên tục khi thứ tự đổi; onDrop(newIds | null) khi thả tay (null = không đổi).
+    const beginDragSort = (e, { group, id, ids, onPreview, onDrop }) => {
+      if (e.button != null && e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      const sel = (k) => document.querySelector(`[data-sort-group="${CSS.escape(group)}"][data-sort-id="${CSS.escape(String(k))}"]`);
+      const startEl = sel(id);
+      let scroller = startEl && startEl.parentElement;
+      while (scroller && scroller !== document.body) {
+        const oy = getComputedStyle(scroller).overflowY;
+        if (/(auto|scroll)/.test(oy) && scroller.scrollHeight > scroller.clientHeight) break;
+        scroller = scroller.parentElement;
+      }
+      if (!scroller || scroller === document.body) scroller = document.scrollingElement || document.documentElement;
+      let order = ids.map(String);
+      const me = String(id);
+      let px = e.clientX, py = e.clientY, raf = 0, done = false;
+      document.body.classList.add("sort-dragging");
+      if (navigator.vibrate) try { navigator.vibrate(12); } catch (_) {}
+      const hitTest = () => {
+        const myIdx = order.indexOf(me);
+        const myEl = sel(me);
+        const myRect = myEl && myEl.getBoundingClientRect();
+        for (let i = 0; i < order.length; i++) {
+          if (i === myIdx) continue;
+          const el = sel(order[i]);
+          if (!el) continue;
+          const r = el.getBoundingClientRect();
+          if (px < r.left || px > r.right || py < r.top || py > r.bottom) continue;
+          // Chỉ đổi chỗ khi đã kéo qua nửa thẻ đích (tránh nhảy qua lại khi thẻ cao thấp khác nhau)
+          const sameRow = myRect && Math.abs(r.top - myRect.top) < 6;
+          const pastMid = sameRow
+            ? (i > myIdx ? px > r.left + r.width / 2 : px < r.left + r.width / 2)
+            : (i > myIdx ? py > r.top + r.height / 2 : py < r.top + r.height / 2);
+          if (!pastMid) return;
+          const next = order.slice(); next.splice(myIdx, 1); next.splice(i, 0, me);
+          order = next;
+          if (navigator.vibrate) try { navigator.vibrate(6); } catch (_) {}
+          onPreview(order);
+          return;
+        }
+      };
+      const tick = () => {
+        if (done) return;
+        const vr = scroller === document.scrollingElement || scroller === document.documentElement
+          ? { top: 0, bottom: window.innerHeight } : scroller.getBoundingClientRect();
+        const edge = 70;
+        let dy = 0;
+        if (py < vr.top + edge) dy = -Math.ceil((vr.top + edge - py) / 5);
+        else if (py > vr.bottom - edge) dy = Math.ceil((py - (vr.bottom - edge)) / 5);
+        if (dy) { scroller.scrollTop += Math.max(-18, Math.min(18, dy)); hitTest(); }
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+      const move = (ev) => { px = ev.clientX; py = ev.clientY; hitTest(); };
+      const end = () => {
+        done = true; cancelAnimationFrame(raf);
+        document.body.classList.remove("sort-dragging");
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", end);
+        window.removeEventListener("pointercancel", end);
+        const changed = order.some((k, i) => k !== String(ids[i]));
+        onDrop(changed ? order : null);
+      };
+      // Nghe trên window: khi React dời thẻ trong DOM, điểm chạm vẫn được theo dõi
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", end);
+      window.addEventListener("pointercancel", end);
+    };
+    const SortGrip = ({ onPointerDown, label = "Giữ để kéo đổi thứ tự", className = "" }) => (
+      <span role="button" tabIndex={-1} aria-label={label} title={label} className={`sort-grip w-8 h-10 ${className}`}
+        onPointerDown={onPointerDown} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}><i /></span>
+    );
 
     const CurrencyInput = ({ id, name, defaultValue, placeholder, required, className }) => {
         const [val, setVal] = useState(() => {
@@ -3083,6 +3168,7 @@
       const [editingCategory, setEditingCategory] = useState(null);
       const [newCategoryParent, setNewCategoryParent] = useState("");
       const [categoryFilterTab, setCategoryFilterTab] = useState("all"); // "all", "parent", "child"
+      const [catSort, setCatSort] = useState(null); // { group, id, order: [id...] } khi đang kéo thả hạng mục
       
       const [debts, setDebts] = useState(() => safeJsonParse("vina_debts", []));
       const [debtViewMode, setDebtViewMode] = useState("byPerson"); // "byPerson", "all"
@@ -4136,6 +4222,38 @@
           return true;
         });
       }, [categories, categoryParentMap]);
+
+      // Kéo thả đổi thứ tự hạng mục: xếp lại các phần tử của 1 nhóm ngay trong mảng categories
+      // (giữ nguyên vị trí của các phần tử nhóm khác), lưu + đồng bộ như mọi thay đổi danh mục.
+      const sortPreview = (list, group) => {
+        if (!catSort || catSort.group !== group) return list;
+        const byId = new Map(list.map(c => [String(c.id), c]));
+        const out = catSort.order.map(k => byId.get(k)).filter(Boolean);
+        return out.length === list.length ? out : list;
+      };
+      const commitCatOrder = (groupList, newIds) => {
+        const byId = new Map(groupList.map(c => [String(c.id), c]));
+        const slots = [];
+        categories.forEach((c, i) => { if (c && byId.has(String(c.id))) slots.push(i); });
+        if (slots.length !== newIds.length) return;
+        const next = categories.slice();
+        slots.forEach((slot, k) => { next[slot] = byId.get(newIds[k]); });
+        updateData(null, null, next, null);
+      };
+      const catGrip = (group, list, item) => (
+        <SortGrip label={`Giữ để kéo “${item.name}” đổi chỗ`} onPointerDown={(e) => {
+          const ids = list.map(c => String(c.id));
+          setCatSort({ group, id: String(item.id), order: ids });
+          beginDragSort(e, { group, id: item.id, ids,
+            onPreview: (order) => setCatSort({ group, id: String(item.id), order }),
+            onDrop: (order) => { setCatSort(null); if (order) { commitCatOrder(list, order); showToast("Đã đổi thứ tự hạng mục"); } } });
+        }} />
+      );
+      const sortProps = (group, item) => ({
+        "data-sort-group": group, "data-sort-id": String(item.id),
+        ...(catSort && catSort.group === group && catSort.id === String(item.id) ? { "data-lifted": "1" } : {})
+      });
+      const liftCls = (group, item) => (catSort && catSort.group === group && catSort.id === String(item.id) ? " sort-lifted" : "");
 
       // Tổng hợp sổ nợ theo từng người: mỗi người có thể có nhiều khoản vay/cho vay rải rác
       // theo thời gian — gộp lại để biết ròng rã đang nợ ai bao nhiêu, hoặc ai đang nợ mình.
@@ -5264,6 +5382,10 @@
       const totalOwned = accounts.reduce((sum, acc) => sum + (Number(acc.balance)||0), 0); // đã trừ dư nợ thẻ tín dụng
       const totalCash = accounts.filter(a => !isCreditAcc(a)).reduce((sum, acc) => sum + (Number(acc.balance)||0), 0);
       const totalCardDebt = accounts.filter(isCreditAcc).reduce((sum, acc) => sum + Math.max(0, -(Number(acc.balance)||0)), 0);
+      // Thẻ tín dụng đang có số dư DƯƠNG (trả dư, hoặc nhập nhầm hạn mức còn lại vào số dư): trước đây được cộng vào
+      // tài sản ròng nhưng không hiện dòng nào, nên các dòng trên TV cộng lại không ra con số lớn. Giờ hiện riêng.
+      const cardPlusAccs = accounts.filter(a => isCreditAcc(a) && (Number(a.balance)||0) > 0);
+      const totalCardPlus = cardPlusAccs.reduce((sum, acc) => sum + (Number(acc.balance)||0), 0);
       const totalIncome = transactions.filter(t => t.type === "INCOME").reduce((sum, t) => sum + t.amount, 0);
       const totalExpense = transactions.filter(t => t.type === "EXPENSE").reduce((sum, t) => sum + t.amount, 0);
       const totalDebtLent = debts.filter(d => d.type === "CHO_VAY" && !d.isPaid).reduce((sum, d) => sum + d.amount, 0);
@@ -6118,6 +6240,7 @@
             <p className="tv-big crt-glow tabular mt-1" style={{ color: "var(--crt-big)", fontSize: Math.min(44, Math.floor(420 / Math.max(8, nwStr.length))) }}><CountUp value={netWorth} format={formatVND} from0 /></p>
             <div className="mt-2.5 space-y-0.5" style={{ color: PH.cream }}>
               <div className="tv-row"><span>+ Trong {accounts.filter(a => !isCreditAcc(a)).length} ví</span><span className="tabular">{formatVND(totalCash)}</span></div>
+              {totalCardPlus > 0 && <div className="tv-row"><span className="truncate min-w-0">+ Thẻ TD đang dư ({cardPlusAccs.map(a => a.name).join(", ")})</span><span className="tabular shrink-0">{formatVND(totalCardPlus)}</span></div>}
               {totalDebtLent > 0 && <div className="tv-row"><span>+ Cho vay</span><span className="tabular">{formatVND(totalDebtLent)}</span></div>}
               {totalCardDebt > 0 && <div className="tv-row" style={{ color: PH.pink }}><span>− Nợ thẻ tín dụng</span><span className="tabular">{formatVND(totalCardDebt)}</span></div>}
               {totalDebtBorrowed > 0 && <div className="tv-row" style={{ color: PH.pink }}><span>− Đi vay</span><span className="tabular">{formatVND(totalDebtBorrowed)}</span></div>}
@@ -6766,7 +6889,7 @@
                       <div>
                         <h2 className="font-display text-3xl text-theme-textPrimary leading-none">Phân cấp Hạng mục</h2>
                         <p className="text-xs text-theme-textSecondary mt-1">
-                          Quản lý cấu trúc Danh mục Lớn (Nhóm chính) và Danh mục Nhỏ (Khoản chi tiêu con).
+                          Quản lý cấu trúc Danh mục Lớn (Nhóm chính) và Danh mục Nhỏ (Khoản chi tiêu con). Giữ nút <span className="sort-grip align-middle w-5 h-5 mx-0.5" aria-hidden="true" style={{ opacity: 1, cursor: "default" }}><i /></span> rồi kéo để đổi thứ tự.
                         </p>
                       </div>
                     </div>
@@ -6813,7 +6936,7 @@
                 {/* Grouped Parent Hierarchy Cards */}
                 {categoryFilterTab !== "child" ? (
                   <div className="space-y-4">
-                    {parentCategories.map((parent) => {
+                    {sortPreview(parentCategories, "parent").map((parent) => {
                       const seenChild = new Set();
                       const children = categories.filter(c => {
                         if (!c || !c.name || c.isParent) return false;
@@ -6825,11 +6948,12 @@
                         return true;
                       });
                       return (
-                        <div key={parent.id} className="retro-card bg-theme-surface p-4 sm:p-5 space-y-3.5 transition-colors">
+                        <div key={parent.id} {...sortProps("parent", parent)} className={`retro-card bg-theme-surface p-4 sm:p-5 space-y-3.5 transition-colors${liftCls("parent", parent)}`}>
 
                           {/* Parent Header: hàng 1 = icon + tên + nhãn; hàng 2 = số mục con + nút thao tác (không chèn lên nhau) */}
                           <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-12 h-12 cat-ico flex items-center justify-center shrink-0">
+                            {catGrip("parent", parentCategories, parent)}
+                            <div className="w-12 h-12 cat-ico flex items-center justify-center shrink-0 -ml-1">
                               <Icon name={parent.icon} anim="float" className="w-9 h-9" style={{ color: parent.color }} />
                             </div>
                             <div className="min-w-0 flex-1">
@@ -6870,9 +6994,10 @@
                             <div className="pt-3 border-t-2 border-dashed border-theme-border">
                               {children.length > 0 ? (
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                  {children.map(child => (
-                                    <div key={child.id} className="bg-theme-background border-2 border-[var(--ink)]/35 hover:border-[var(--ink)] px-2.5 py-2 rounded-lg flex items-center justify-between gap-1.5 group transition-colors shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]">
-                                      <div className="flex items-center gap-2 overflow-hidden min-w-0">
+                                  {sortPreview(children, `child:${parent.name}`).map(child => (
+                                    <div key={child.id} {...sortProps(`child:${parent.name}`, child)} className={`bg-theme-background border-2 border-[var(--ink)]/35 hover:border-[var(--ink)] pl-0.5 pr-2.5 py-1 rounded-lg flex items-center justify-between gap-1.5 group transition-colors shadow-[inset_0_-3px_0_rgba(74,51,80,.22)]${liftCls(`child:${parent.name}`, child)}`}>
+                                      <div className="flex items-center gap-1.5 overflow-hidden min-w-0">
+                                        {children.length > 1 && catGrip(`child:${parent.name}`, children, child)}
                                         <Icon name={child.icon} className="w-6 h-6 shrink-0" style={{ color: child.color }} />
                                         <span className="text-xs font-bold text-theme-textPrimary truncate">{child.name}</span>
                                       </div>
@@ -6905,11 +7030,12 @@
                 ) : (
                   /* Flat Subcategories View */
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {subCategories.map((sub) => {
+                    {sortPreview(subCategories, "sub").map((sub) => {
                       const pName = getParentNameForCategory(sub.name);
                       return (
-                        <div key={sub.id} className="retro-card-soft bg-theme-surface p-3.5 flex justify-between items-center group transition-colors">
-                          <div className="flex items-center gap-3 min-w-0">
+                        <div key={sub.id} {...sortProps("sub", sub)} className={`retro-card-soft bg-theme-surface p-3.5 pl-1.5 flex justify-between items-center group transition-colors${liftCls("sub", sub)}`}>
+                          <div className="flex items-center gap-2 min-w-0">
+                            {catGrip("sub", subCategories, sub)}
                             <div className="w-10 h-10 cat-ico flex items-center justify-center shrink-0">
                               <Icon name={sub.icon} className="w-7 h-7" style={{ color: sub.color }} />
                             </div>
