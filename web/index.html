@@ -3467,11 +3467,17 @@
         if (!window.MaiAgent) return { status: "error" };
         const { maiSettings: st, maiMemory: mem, maiBrain: br, maiCommunity: com, accounts: accs } = stateRef.current;
         const n = typeof raw === "string" ? { packageName: null, title: "", text: raw, postTime: Date.now() } : { packageName: raw.packageName || null, title: raw.title || "", text: raw.text || raw.body || "", postTime: raw.postTime || Date.now() };
+        const grouped = window.MaiAgent.splitGrouped(n);
+        if (grouped) {
+          const rs = grouped.map(x => maiIngest({ ...x, allowed: raw && raw.allowed }, source));
+          return rs.find(r => r.status === "queued") || rs[0];
+        }
         // Phân tích 2 bước trên máy: vừa lọc chuẩn app tài chính/nội dung vừa chuẩn bị kết quả dự phòng khi mất mạng hoặc hết lượt Gemini
         // app anh đã chọn "Luôn đọc" (hoặc bấm "Đọc khoản này"): bỏ qua bộ lọc nguồn app tài chính
         const r = window.MaiAgent.parse(raw && raw.allowed ? { ...n, packageName: "share" } : n, { loose: source !== "notification", memory: mem, brain: br, community: st.community ? com : null });
         const fxPass = r.reason === "no_amount" && r.hasForeignMoney && (source !== "notification" || window.MaiAgent.isFinancialSource(n)) && window.VinaGemini && window.VinaGemini.hasKey();
-        if (!r.ok && !fxPass && GEM_SKIP[r.reason]) {
+        const secondLook = !r.ok && r.maybe && window.VinaGemini && window.VinaGemini.hasKey();
+        if (!r.ok && !fxPass && !secondLook && GEM_SKIP[r.reason]) {
           return { status: "ignored", reason: r.reason };
         }
         if (window.MaiAgent.isBlocked(r.raw, n.packageName, st.blockWords)) return { status: "ignored", reason: "user_block" };
@@ -3493,10 +3499,10 @@
           rawNote: r.rawNote, counterparty: r.counterparty,
           category: r.category, categorySource: r.categorySource,
           certain: r.certain, confidence: r.confidence,
-          directionSource: r.directionSource, genericNote: r.genericNote,
+          directionSource: r.directionSource, genericNote: r.genericNote, dateExplicit: r.dateExplicit,
           memoryKey: r.memoryKey, learnText: r.learnText
         } : null;
-        const job = { id: `g${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`, ...n, source, local, tries: 0, nextAt: 0, at: now };
+        const job = { id: `g${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`, ...n, source, local, doubt: secondLook ? "Tin có chữ giống khuyến mãi / thất bại" : null, tries: 0, nextAt: 0, at: now };
         setGemQueue(prev => [...prev, job]);
         return { status: "queued" };
       };
@@ -3536,15 +3542,17 @@
         const gTailMatch = gAccStr.match(/(\d{4})\s*(?:\(credit\))?$/i);
         const tail = g.account_tail || (gTailMatch && gTailMatch[1]) || (job.local && job.local.accountTail) || null;
         const isCredit = typeof g.is_credit === "boolean" ? g.is_credit : (/\(credit\)|tín dụng|ghi nợ/i.test(gAccStr) || !!(job.local && job.local.isCredit));
+        const srcBank = window.MaiAgent.bankFromPackage(job.packageName);
         const cleanGAcc = gAccStr.replace(/\s*\(credit\)\s*$/i, "").split("·")[0].trim();
         const acc = accs.find(a => formatAccountLabel(a) === gAccStr)
-          || maiMatchAccount({ bank: (cleanGAcc && !/^khong ro$/i.test(cleanGAcc) ? cleanGAcc : null) || (job.local && job.local.bank), accountTail: tail, isCredit }, accs)
+          || maiMatchAccount({ bank: (cleanGAcc && !/^khong ro$/i.test(cleanGAcc) ? cleanGAcc : null) || (job.local && job.local.bank) || srcBank, accountTail: tail, isCredit }, accs)
           || accs.find(a => a.name === cleanGAcc)
           || null;
         let date = job.local && job.local.date;
         const gDateStr = String(g.date || "").trim();
         const dm = gDateStr.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/);
-        if (dm && (dm[2] || !date)) {
+        // thông báo có in ngày giờ rõ ràng thì ưu tiên ngày đọc bằng luật (chắc chắn đúng thứ tự ngày/tháng)
+        if (dm && (dm[2] || !date) && !(job.local && job.local.dateExplicit && !job.multi)) {
           const d = new Date(`${dm[1]}T${dm[2] || "12:00"}:00+07:00`);
           if (!isNaN(d) && d.getTime() < Date.now() + 86400000) date = d.toISOString();
         } else if (!dm && gDateStr) {
@@ -3565,12 +3573,12 @@
         const balanceKind = g.balance_kind || (job.local && job.local.balanceKind) || (isCredit ? "available" : "balance");
         const draft = {
           ok: true, amount: Math.round(Number(g.amount)), type, category, note: String(g.note || "").slice(0, 80),
-          bank: (job.local && job.local.bank) || (cleanGAcc || null),
+          bank: (job.local && job.local.bank) || cleanGAcc || srcBank,
           bankName: acc ? acc.name : null,
           bankId: acc ? acc.id : null,
           accountTail: tail,
           isCredit: acc ? isCreditAcc(acc) : isCredit,
-          balance: g.balance != null ? Number(g.balance) : (job.local ? job.local.balance : null),
+          balance: g.balance != null ? Number(g.balance) : (job.local && !job.multi ? job.local.balance : null),
           balanceKind,
           date: date || new Date(job.postTime || Date.now()).toISOString(), confidence: conf, raw: [job.title, job.text].filter(Boolean).join("\n"),
           learnText: [job.title, job.text].filter(Boolean).join(" "), categorySource: "gemini", certain: conf >= 0.8,
@@ -3578,13 +3586,34 @@
         };
         return draft;
       };
-      const gemApply = (job, g) => {
+      // gs: các phần tử Gemini trả về cho 1 thông báo (thường 1; thông báo gộp thì nhiều)
+      const gemApply = (job0, gs) => {
         const st = stateRef.current.maiSettings;
-        const draft = gemDraft(job, g);
-        if (!draft) return "skip";
-        if (st.autoSave && (job.source === "notification" || job.source === "share") && draft.certain) { maiCommit(draft, { auto: true }); return "saved"; }
-        setMaiInbox(prev => [draft, ...prev.filter(x => x.inboxId !== draft.inboxId)].slice(0, 100));
-        return "inbox";
+        const real = gs.filter(g => g && g.is_transaction !== false);
+        const multi = real.length > 1;
+        const job = { ...job0, multi };
+        const out = { saved: 0, inbox: 0, skip: 0 };
+        (real.length ? real : gs.slice(0, 1)).forEach((g0, k) => {
+          const chk = window.VinaGemini.crossCheck(job, g0);
+          const doubts = [...chk.doubts, ...(job.doubt ? [job.doubt] : [])];
+          const l = job.local;
+          const g = chk.useLocal ? { is_transaction: true, amount: l.amount, type: l.type, category: l.category, note: l.note, balance: l.balance, balance_kind: l.balanceKind, confidence: 0.6 } : chk.g;
+          const draft = gemDraft(job, g);
+          if (!draft) { out.skip++; return; }
+          if (multi) {
+            draft.inboxId = `mi_${job.id}_${k}`;
+            // thông báo gộp hay nhắc lại khoản cũ: trùng giờ thì bỏ, cùng số tiền trong 24 giờ thì hỏi lại anh
+            const t0 = new Date(draft.date).getTime();
+            const same = stateRef.current.transactions.filter(t => t.type === draft.type && Math.round(t.amount) === draft.amount).map(t => Math.abs(new Date(t.date).getTime() - t0));
+            if (same.some(x => x < 5 * 60000)) { out.skip++; return; }
+            if (same.some(x => x < 86400000)) doubts.push("Có thể đã ghi trước đó");
+          }
+          if (doubts.length) { draft.certain = false; draft.doubt = doubts[0]; }
+          if (st.autoSave && (job.source === "notification" || job.source === "share") && draft.certain) { maiCommit(draft, { auto: true }); out.saved++; return; }
+          setMaiInbox(prev => [draft, ...prev.filter(x => x.inboxId !== draft.inboxId)].slice(0, 100));
+          out.inbox++;
+        });
+        return out;
       };
       // ===== GIỌNG NÓI: "Mai ơi, nãy anh chi hết 45k tiền mặt ăn trưa" -> Gemini hiểu câu -> tự ghi =====
       const lockWakeNow = () => { try { return !!(window.MaiBridge && ((window.MaiBridge.isLockWake && window.MaiBridge.isLockWake()) || (window.MaiBridge.isAssistActive && window.MaiBridge.isAssistActive()))); } catch (e) { return false; } };
@@ -3996,11 +4025,16 @@
         setGemStatus(s => ({ ...s, busy: true, at: Date.now(), count: batch.length, error: null }));
         window.VinaGemini.analyze(batch, gemContext()).then(results => {
           let saved = 0, inbox = 0, skip = 0;
+          const missed = [];
           batch.forEach(job => {
-            const g = results.find(x => x && x.id === job.id) || (batch.length === 1 ? results[0] : null);
-            const r = gemApply(job, g);
-            if (r === "saved") saved++; else if (r === "inbox") inbox++; else skip++;
+            let gs = results.filter(x => x && x.id === job.id);
+            if (!gs.length && batch.length === 1) gs = results.filter(Boolean);
+            // Gemini trả thiếu thông báo này -> đọc bằng luật trên máy, không để mất khoản
+            if (!gs.length) { if (job.local) missed.push(job); else skip++; return; }
+            const r = gemApply(job, gs);
+            saved += r.saved; inbox += r.inbox; skip += r.skip;
           });
+          if (missed.length) { const r = localApply(missed, "failed"); saved += r.saved; inbox += r.inbox; }
           const done = new Set(batch.map(j => j.id));
           setGemQueue(prev => prev.filter(j => !done.has(j.id)));
           setGemStatus(s => ({ ...s, busy: false, error: null, lastOk: Date.now() }));
@@ -7189,6 +7223,7 @@
                       const badgeText = src === "failed" ? "Gemini lỗi · Đọc trên máy"
                         : src === "offline" ? "Mất mạng · Đọc trên máy"
                         : src === "local" ? (item.certain ? `Trên máy · ${Math.round((item.confidence || 0) * 100)}%` : "Phân tích trên máy")
+                        : item.doubt ? "Cần anh xem lại"
                         : item.certain ? `Chắc ${Math.round((item.confidence || 0) * 100)}%` : "Chưa rõ mục";
                       const cur = maiResolveCategory(item.category, item.type, categories);
                       const sure = !!item.certain;
@@ -7211,6 +7246,7 @@
                           </div>
                           <p className="text-sm font-bold text-theme-textPrimary mt-2 truncate">{item.note}</p>
                           <p className="text-xs text-theme-textSecondary mt-1 line-clamp-2 italic">“{item.raw}”</p>
+                          {item.doubt && <p className="text-xs font-bold text-[var(--expense)] mt-1">{item.doubt}</p>}
                           <div className="mt-3">
                             <p className="text-xs font-bold text-theme-textSecondary mb-1.5">
                               {src === "failed" ? "Gemini gặp sự cố, bộ lọc trên máy đọc tạm. Anh chọn hạng mục để ghi:"
@@ -7265,11 +7301,22 @@
                   <div className="flex items-center gap-2">
                     <Icon name="btn-sparkles" anim="sparkle" className="w-5 h-5" />
                     <h3 className="font-display text-2xl text-theme-textPrimary flex-1">AI Offline trên máy</h3>
-                    <span className="font-pixel text-[14px] px-2 py-0.5 rounded bg-[var(--income)] text-white border border-[var(--ink)]">100% OFFLINE</span>
+                    <span className="font-pixel text-[14px] px-2 py-0.5 rounded bg-[var(--income)] text-white border border-[var(--ink)]">{window.VinaGemini && window.VinaGemini.mode() === "offline" ? "100% OFFLINE" : "DỰ PHÒNG"}</span>
                   </div>
                   <p className="text-xs text-theme-textSecondary leading-relaxed">
-                    Chạy model <b>.gguf</b> (như <b>spendy-qwen-0.5b.gguf</b> tự train hoặc <b>Qwen2.5-1.5B</b>) trực tiếp qua <b>llama.cpp</b> trên điện thoại (kết hợp OCR đọc ảnh). Không gửi dữ liệu ra ngoài, không cần API key.
+                    Chạy model <b>.gguf</b> (như <b>spendy-qwen-0.5b.gguf</b> tự train hoặc <b>Qwen2.5-1.5B</b>) trực tiếp qua <b>llama.cpp</b> trên điện thoại (kết hợp OCR đọc ảnh), không cần API key.
                   </p>
+                  {localAi.supported && window.VinaGemini && (
+                    <div className="space-y-1.5">
+                      <div className="grid grid-cols-2 gap-2">
+                        {[["gemini", "Gemini trước"], ["offline", "Chỉ trên máy"]].map(([m, label]) => (
+                          <button key={m} aria-pressed={window.VinaGemini.mode() === m} onClick={() => { window.VinaGemini.setMode(m); setGemTick(x => x + 1); }}
+                            className={`game-btn-sm px-3 py-2 text-xs font-bold ${window.VinaGemini.mode() === m ? "bg-theme-primary text-[var(--on-primary)]" : "bg-theme-background"}`}>{label}</button>
+                        ))}
+                      </div>
+                      <p className="text-xs text-theme-textSecondary">{window.VinaGemini.mode() === "offline" ? "Khi đã có model, thông báo và ảnh chỉ đọc trên máy, không gửi ra ngoài. Độ chính xác thấp hơn Gemini." : "Thông báo và ảnh gửi cho Gemini đọc. Mất mạng hoặc hết lượt thì model trên máy đọc thay."}</p>
+                    </div>
+                  )}
                   {!localAi.supported ? (
                     <p className="text-xs font-bold text-theme-textSecondary">Chỉ khả dụng trên bản APK Android (arm64-v8a).</p>
                   ) : localAi.downloading ? (
@@ -7899,6 +7946,7 @@
                               <input type="checkbox" checked={!!item.selected} onChange={e => patchItem(item._bid, { selected: e.target.checked })}
                                 className="w-4 h-4 accent-theme-primary shrink-0 cursor-pointer" />
                               <span className="font-pixel text-[13px] px-1.5 py-0.5 rounded bg-[var(--accent)] text-[var(--on-accent,#4A2B18)] border border-[var(--ink)] shrink-0">#{idx + 1}</span>
+                              {item.confidence != null && item.confidence < 0.75 && <span className="text-xs font-bold text-[var(--expense)] shrink-0">Xem lại số</span>}
                               {item.imgLabel && <span className="text-[12px] font-semibold text-theme-textSecondary truncate">{item.imgLabel}</span>}
                             </label>
                             <button type="button" onClick={() => removeItem(item._bid)} aria-label="Bỏ khoản này"
