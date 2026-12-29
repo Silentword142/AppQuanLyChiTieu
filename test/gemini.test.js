@@ -32,6 +32,7 @@ eq("ảnh có phần lẻ", img("85,000.00đ", 8500000), [85000, 0.7]);
 eq("ảnh 250k", img("250k", 250), [250000, 0.7]);
 eq("ảnh ₫ đứng trước", img("₫129.000", 129000), [129000, 0.95]);
 eq("ảnh ngược dấu", img("+55.000đ", 55000), [55000, 0.7]);
+eq("ảnh theo dấu cộng", G.checkImageAmount({ is_transaction: true, amount_text: "+55.000đ", amount: 55000, type: "EXPENSE", confidence: 1 }).type, "INCOME");
 eq("ảnh ngoại tệ", img("$12.99", 340000, { currency: "USD" }), [340000, 0.6]);
 
 eq("số âm vẫn nhận", G.normalizeItems([{ id: "a", is_transaction: true, amount: -45000 }])[0].amount, 45000);
@@ -43,6 +44,11 @@ eq("ảnh dài: phủ kín", [t[0].y, t[t.length - 1].y + t[t.length - 1].h], [0
 eq("ảnh dài: mép chồng nhau", t.every((x, i) => !i || x.y < t[i - 1].y + t[i - 1].h), true);
 eq("ảnh cực dài: tối đa 8 phần, phủ kín", [G.planTiles(1080, 40000).length, G.planTiles(1080, 40000).every((x, i, a) => !i || x.y < a[i - 1].y + a[i - 1].h)], [8, true]);
 
+const tx = (a, hm, d = "2026-12-28") => ({ is_transaction: true, amount: a, type: "EXPENSE", date: `${d}T${hm}` });
+eq("mép: trùng 2 dòng, ngày lệch", G.seamOverlap([tx(1, "09:00"), tx(2, "08:00"), tx(3, "07:00")], [tx(2, "08:00", "2026-12-29"), tx(3, "07:00", "2026-12-29"), tx(4, "06:00")]), 2);
+eq("mép: dòng cuối bị cắt", G.seamOverlap([tx(1, "09:00"), tx(2, "08:00"), tx(9, "07:00")], [tx(2, "08:00"), tx(3, "07:00")]), 1);
+eq("mép: cùng số tiền khác giờ là khoản khác", G.seamOverlap([tx(5, "09:00")], [tx(5, "08:00")]), 0);
+
 // tin thật có đuôi OTP / quảng cáo không bị gạt
 const p = (text, pkg = "com.VCB") => { const r = Mai.parse({ packageName: pkg, title: "", text, postTime: POST }); return r.ok ? [r.type, r.amount] : [r.reason, !!r.maybe]; };
 eq("đuôi cảnh báo OTP", p("TK 1903xxxx890 so tien 250,000 VND da chuyen den NGUYEN VAN A. Quy khach khong cung cap ma OTP cho bat ky ai"), ["EXPENSE", 250000]);
@@ -52,6 +58,12 @@ eq("MoMo + ưu đãi", p("Thanh toán hoá đơn điện 450.000đ thành công.
 eq("nội dung CK có chữ thất bại: nhờ Gemini xem lại", p("TK 0123xxx456|GD: -45,000VND|SD: 1,200,000VND|ND: GD that bai lan truoc tra lai"), ["failed_or_pending", true]);
 eq("quảng cáo thuần vẫn bỏ", p("Giam ngay 50,000 VND khi thanh toan hoa don. Uu dai co han"), ["promo", false]);
 eq("thanh toán không thành công vẫn bỏ", p("Thanh toan 90,000 VND tai CGV khong thanh cong"), ["failed_or_pending", false]);
+
+const two = Mai.splitGrouped({ packageName: "com.mbmobile", title: "MB Bank", text: "TK 0123xxx456|GD: -11,000VND 06/11/26 09:01|SD: 4,689,000VND|ND: phi SMS\nTK 0123xxx456|GD: +3,500,000VND 06/11/26 09:20|SD: 8,189,000VND|ND: LUONG T11", postTime: POST });
+eq("tách thông báo gộp", two && two.map(x => Mai.parse(x).amount), [11000, 3500000]);
+eq("một giao dịch nhiều dòng thì không tách", Mai.splitGrouped({ packageName: "vn.com.techcombank.bb.app", title: "Techcombank", text: "Tài khoản: 1903xxxx890\nSố tiền: + VND 1,500,000\nSố dư: VND 10,250,000", postTime: POST }), null);
+const neg = chk(job("TK 0123xxx456|GD: -33,000VND|SD: 4,700,000VND|ND: GD that bai lan truoc tra lai"), { amount_text: "-33,000VND", amount: 33000, type: "INCOME" });
+eq("dấu trừ thắng suy luận của Gemini", [neg.g.type, neg.doubts.length], ["EXPENSE", 1]);
 
 // lời nhắc: nguồn hiển thị tên, giữ ranh giới dòng, không loại Shopee
 const prompt = G.buildPrompt([{ id: "a", packageName: "com.VCB", title: "VCB", text: "dòng 1\ndòng 2", postTime: POST }], {});
@@ -71,6 +83,8 @@ eq("lời nhắc", prompt.includes("nguồn=Vietcombank | nhận lúc 2026-11-06
   eq("bằng chứng đứng trước kết luận", props.indexOf("amount_text") < props.indexOf("amount") && props.indexOf("evidence") < props.indexOf("is_transaction"), true);
   await G.analyzeImage({ mimeType: "image/jpeg", data: "x", tiles: ["x", "y"] }, {}); calls.length = 0;
   eq("ảnh dài gửi đủ phần", [lastBody.contents[0].parts.length, /cắt thành 2 phần/.test(lastBody.contents[0].parts[2].text)], [3, true]);
+  const long = await G.analyzeImage({ mimeType: "image/jpeg", data: "x", tiles: ["1", "2", "3", "4", "5"] }, {});
+  eq("ảnh rất dài: đọc 2 cụm, bỏ dòng trùng ở mép", [calls.splice(0).length, long.length, lastBody.contents[0].parts.length], [2, 1, 3]);
   G.setMode("offline"); await G.analyze([job(MB)], {}); eq("chỉ trên máy", calls.splice(0), ["local"]);
   G.setMode("gemini"); up = false; const r = await G.analyze([job(MB)], {});
   eq("Gemini hết lượt -> máy đọc thay", [calls[calls.length - 1], r[0].amount], ["local", 45000]);

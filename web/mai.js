@@ -841,6 +841,18 @@
     });
   }
 
+  // Thông báo gộp nhiều biến động (mỗi dòng đủ dấu +/- và số dư riêng) -> tách thành từng tin; không chắc thì trả về null
+  function splitGrouped(input) {
+    if (!input || typeof input === "string") return null;
+    var lines = String(input.text || "").split(/\n+/).map(function (x) { return x.trim(); }).filter(Boolean);
+    if (lines.length < 2) return null;
+    var ok = lines.every(function (l) {
+      var r = parse(Object.assign({}, input, { text: l }));
+      return r.ok && r.directionSource === "sign" && r.balance != null;
+    });
+    return ok ? lines.map(function (l) { return Object.assign({}, input, { text: l }); }) : null;
+  }
+
   // ---------- Nhập nhanh bằng câu nói ----------
   var QUICK_RE = /(\d+(?:[.,]\d+)*)\s*(k|nghin|ngan|ng|tr|trieu|cu|ty|ti|d|dong|vnd)?(\d{1,3})?(?![a-z0-9])/g;
   function parseQuick(text, opts) {
@@ -1006,6 +1018,7 @@
     predictCommunity: predictCommunity,
     shareableTokens: shareableTokens,
     parse: parse,
+    splitGrouped: splitGrouped,
     chatIntent: chatIntent,
     matchCategory: matchCategory,
     isBlocked: isBlocked,

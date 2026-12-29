@@ -11,8 +11,8 @@
   ];
   var IMAGE_MODELS = [
     { id: "gemini-3.5-flash-lite", label: "3.5 Flash-Lite", thinking: { thinkingLevel: "medium" }, timeout: 90000 },
-    { id: "gemini-3.8-flash", label: "3.8 Flash", thinking: { thinkingLevel: "medium" }, timeout: 90000 },
-    { id: "gemini-3.1-flash-lite", label: "3.1 Flash-Lite", thinking: { thinkingLevel: "low" }, timeout: 90000 },
+    { id: "gemini-3.8-flash", label: "3.8 Flash", thinking: { thinkingLevel: "low" }, timeout: 60000 },
+    { id: "gemini-3.1-flash-lite", label: "3.1 Flash-Lite", thinking: { thinkingLevel: "medium" }, timeout: 90000 }, // hay liệt kê thiếu dòng nên để cuối
   ];
   var MODEL = MODELS[0].id;
   var BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
@@ -313,7 +313,7 @@
       var rm = /retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/i.exec(msg);
       if (!retryMs && rm) retryMs = ((+rm[1] || 0) * 3600 + (+rm[2] || 0) * 60 + (parseFloat(rm[3]) || 0)) * 1000;
       var daily = /per day|PerDay/i.test(msg);
-      var code = (res.status === 400 && /api key/i.test(msg)) || res.status === 401 || res.status === 403 ? "bad_key" : res.status === 429 ? "quota" : res.status === 404 ? "gone" : res.status >= 500 ? "server" : "http";
+      var code = (res.status === 400 && /api key/i.test(msg)) || res.status === 401 || (res.status === 403 && /api.?key/i.test(msg)) ? "bad_key" : res.status === 403 ? "denied" : res.status === 429 ? "quota" : res.status === 404 ? "gone" : res.status >= 500 ? "server" : "http";
       throw Object.assign(new Error(msg), { code: code, status: res.status, retryMs: retryMs, daily: daily });
     }
     var parts = (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
@@ -378,10 +378,43 @@
     };
     var tiles = (image && image.tiles) || (image && image.data ? [image.data] : []);
     if (preferLocal() || (!tiles.length && isLocalReady())) return local();
-    var parts = tiles.map(function (d) { return { inline_data: { mime_type: image.mimeType, data: d } }; });
-    parts.push({ text: imagePrompt(ctx || {}, tiles.length) });
-    return withLocalFallback(run(parts, { models: IMAGE_MODELS, mediaResolution: "MEDIA_RESOLUTION_HIGH" })
-      .then(function (arr) { return arr.map(checkImageAmount); }), local);
+    return withLocalFallback(readTiles(tiles, image.mimeType, ctx || {}), local);
+  }
+
+  // Ảnh quá dài mà gửi một lần thì Gemini hay liệt kê thiếu dòng -> đọc lần lượt từng cụm 3 phần, cụm sau được nhắc dòng cuối của cụm trước
+  var TILES_PER_CALL = 3;
+  // Số dòng đầu của cụm mới đã có ở cuối cụm trước: tìm đoạn khớp dài nhất theo số tiền + chiều + giờ (ngày có thể lệch vì tiêu đề ngày nằm ở cụm trước)
+  function seamOverlap(prev, next) {
+    var hm = function (g) { var m = /[T ](\d{2}:\d{2})/.exec(String(g.date || "")); return m ? m[1] : ""; };
+    var same = function (a, b) { return a.is_transaction && b.is_transaction && a.amount === b.amount && a.type === b.type && hm(a) === hm(b); };
+    for (var k = Math.min(prev.length, next.length); k > 0; k--) {
+      // dòng bị cắt ở mép có thể chỉ một bên đọc được -> cho lệch tối đa 1 dòng mỗi bên
+      for (var a = 0; a <= 1; a++) for (var b = 0; b <= 1; b++) {
+        var ok = prev.length - a - k >= 0 && b + k <= next.length;
+        for (var j = 0; ok && j < k; j++) ok = same(prev[prev.length - a - k + j], next[b + j]);
+        if (ok) return b + k;
+      }
+    }
+    return 0;
+  }
+  async function readTiles(tiles, mime, ctx) {
+    var all = [], groups = Math.ceil(tiles.length / TILES_PER_CALL);
+    for (var i = 0; i < groups; i++) {
+      var part = tiles.slice(i * TILES_PER_CALL, (i + 1) * TILES_PER_CALL);
+      var parts = part.map(function (d) { return { inline_data: { mime_type: mime, data: d } }; });
+      var text = imagePrompt(ctx, part.length);
+      var tail = all.filter(function (g) { return g.is_transaction; }).slice(-8);
+      if (i > 0) text += "\nĐây là đoạn " + (i + 1) + "/" + groups + " của cùng một ảnh dài." + (tail.length ? " Dòng cuối đã đọc ở đoạn trước: " + (tail[tail.length - 1].note || "") + ", " + tail[tail.length - 1].amount_text + ", " + tail[tail.length - 1].date + ". Các dòng đầu đoạn này chưa có tiêu đề ngày thì cùng ngày đó." : "");
+      parts.push({ text: text });
+      var arr = (await run(parts, { models: IMAGE_MODELS, mediaResolution: "MEDIA_RESOLUTION_HIGH" })).map(checkImageAmount);
+      // mép chồng nhau: bỏ dòng đã đọc ở cụm trước
+      if (i > 0) arr = arr.slice(seamOverlap(tail, arr));
+      all = all.concat(arr);
+    }
+    var real = all.filter(function (g) { return g.is_transaction; });
+    var out = real.length ? real : all.slice(0, 1);
+    out.forEach(function (g, k) { g.id = "img" + (k + 1); });
+    return out;
   }
 
   // "-1.250.000 VND" -> 1250000, "85,000.00đ" -> 85000, "250k" -> 250000; ngoại tệ / nhiều số / chuỗi lạ -> null
@@ -405,12 +438,14 @@
     var m = /^\s*(?:vnd|vnđ|₫|đ)?\s*([+\-−–])/i.exec(String((g && g.amount_text) || ""));
     return !!(m && g.type && (m[1] === "+") !== (g.type === "INCOME"));
   }
+  // Dấu in trước số tiền là chữ gốc nên đáng tin hơn suy luận của Gemini
+  function applySign(g) { g.type = g.type === "INCOME" ? "EXPENSE" : "INCOME"; }
   function isForeign(g) { return !!(g && g.currency && !/^(vnd|vnđ|đ|₫|d)$/i.test(String(g.currency).trim())); }
   function checkImageAmount(g) {
     if (!g || !g.is_transaction) return g;
     if (isForeign(g)) { g.confidence = Math.min(typeof g.confidence === "number" ? g.confidence : 1, 0.6); return g; }
     if (!g.amount_text) return g;
-    if (signConflict(g)) g.confidence = Math.min(typeof g.confidence === "number" ? g.confidence : 1, 0.7);
+    if (signConflict(g)) { applySign(g); g.confidence = Math.min(typeof g.confidence === "number" ? g.confidence : 1, 0.7); }
     var n = parseVnd(g.amount_text);
     if (n && n !== Math.abs(g.amount || 0)) {
       g.amount = n;
@@ -451,7 +486,7 @@
     }
     if (!g.type) { g.type = (L && L.type) || "EXPENSE"; doubts.push("Chưa rõ thu hay chi"); }
     else if (solid && !job.multi && L.amount === g.amount && L.type !== g.type && L.directionSource !== "default") doubts.push("Chưa rõ thu hay chi");
-    else if (signConflict(g)) doubts.push("Chưa rõ thu hay chi");
+    else if (signConflict(g)) { applySign(g); doubts.push("Chưa rõ thu hay chi"); }
     // Số dư dùng để chỉnh lại ví nên phải có thật trong thông báo
     if (g.balance != null && (!nums[Math.abs(g.balance)] || (Math.abs(g.balance) === g.amount && !(L && L.balance === g.amount)))) { g.balance = null; }
     // Thông báo vừa đến: ngày lệch quá 3 ngày so với lúc nhận thường là đọc nhầm ngày/tháng
@@ -498,11 +533,22 @@
     });
   }
 
+  // Google hay báo quá tải (503) trong vài giây: thử lại cả lượt một lần nữa trước khi chịu thua
   async function run(userParts, opts) {
+    try { return await runOnce(userParts, opts); }
+    catch (e) {
+      if (!e.busy) throw e;
+      await new Promise(function (r) { setTimeout(r, BUSY_MS + 500); });
+      return runOnce(userParts, opts);
+    }
+  }
+  var BUSY_MS = 5000;
+
+  async function runOnce(userParts, opts) {
     var list = (opts && opts.models) || MODELS;
     var key = getKey();
     if (!key) throw Object.assign(new Error("Chưa tải model AI offline hoặc chưa có Gemini API key"), { code: "no_key" });
-    var b = blocked(), now = Date.now(), last = null, soonest = Infinity;
+    var b = blocked(), now = Date.now(), last = null, soonest = Infinity, busy = false, retried = false;
     for (var i = 0; i < list.length; i++) {
       var m = list[i];
       if (b[m.id] && b[m.id] > now) { soonest = Math.min(soonest, b[m.id] - now); continue; }
@@ -519,7 +565,10 @@
       } catch (e) {
         last = e;
         if (e.code === "bad_key" || e.code === "offline") throw e;
-        var wait = e.code === "quota" ? (e.retryMs || (e.daily ? 3 * 3600000 : 60000)) : e.code === "gone" ? 30 * 86400000 : 120000;
+        // ảnh: model đầu đọc đủ dòng nhất nên chờ 3 giây thử lại nó một lần trước khi chuyển model khác
+        if (e.code === "server" && i === 0 && !retried && opts && opts.models) { retried = true; i--; await new Promise(function (r) { setTimeout(r, 3000); }); continue; }
+        var wait = e.code === "quota" ? (e.retryMs || (e.daily ? 3 * 3600000 : 60000)) : e.code === "gone" ? 30 * 86400000 : e.code === "server" ? BUSY_MS : 120000;
+        if (e.code === "server") busy = true;
         block(m.id, wait);
         soonest = Math.min(soonest, wait);
       }
@@ -528,6 +577,7 @@
     if (!last) err.code = "quota";
     err.retryMs = isFinite(soonest) ? soonest : 60000;
     err.allModels = true;
+    err.busy = busy;
     throw err;
   }
 
@@ -535,6 +585,7 @@
     var c = e && e.code;
     if (c === "no_key") return "Chưa tải model AI offline (Qwen2.5-1.5B) ở mục Cài đặt.";
     if (c === "local_ai" || c === "timeout" || c === "parse" || c === "ocr") return (e && e.message) || "AI offline chưa xử lý được.";
+    if (c === "denied") return "Google từ chối quyền gọi Gemini (403). Nếu lặp lại nhiều lần, anh kiểm tra key trong Google AI Studio.";
     if (c === "bad_key") return "Gemini từ chối key (sai hoặc đã bị khoá). Kiểm tra lại key.";
     var t = e && e.retryMs ? (e.retryMs >= 3600000 ? Math.floor(e.retryMs / 3600000) + " giờ " + Math.round((e.retryMs % 3600000) / 60000) + " phút" : Math.max(1, Math.round(e.retryMs / 60000)) + " phút") : "";
     if (e && e.allModels && c !== "no_key") return "Cả 3 model Gemini miễn phí đang hết lượt hoặc quá tải." + (t ? " App tự gửi lại sau " + t + "." : " App tự thử lại sau.");
@@ -567,6 +618,7 @@
     analyzeImage: analyzeImage,
     crossCheck: crossCheck,
     planTiles: planTiles,
+    seamOverlap: seamOverlap,
     normalizeItems: normalizeItems,
     mode: getMode,
     setMode: setMode,

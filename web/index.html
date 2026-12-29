@@ -3467,6 +3467,11 @@
         if (!window.MaiAgent) return { status: "error" };
         const { maiSettings: st, maiMemory: mem, maiBrain: br, maiCommunity: com, accounts: accs } = stateRef.current;
         const n = typeof raw === "string" ? { packageName: null, title: "", text: raw, postTime: Date.now() } : { packageName: raw.packageName || null, title: raw.title || "", text: raw.text || raw.body || "", postTime: raw.postTime || Date.now() };
+        const grouped = window.MaiAgent.splitGrouped(n);
+        if (grouped) {
+          const rs = grouped.map(x => maiIngest({ ...x, allowed: raw && raw.allowed }, source));
+          return rs.find(r => r.status === "queued") || rs[0];
+        }
         // Phân tích 2 bước trên máy: vừa lọc chuẩn app tài chính/nội dung vừa chuẩn bị kết quả dự phòng khi mất mạng hoặc hết lượt Gemini
         // app anh đã chọn "Luôn đọc" (hoặc bấm "Đọc khoản này"): bỏ qua bộ lọc nguồn app tài chính
         const r = window.MaiAgent.parse(raw && raw.allowed ? { ...n, packageName: "share" } : n, { loose: source !== "notification", memory: mem, brain: br, community: st.community ? com : null });
