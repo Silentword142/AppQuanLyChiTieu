@@ -132,6 +132,15 @@ public class MaiNotificationListener extends NotificationListenerService {
             "(?i)\\b(otp|ma xac thuc|mã xác thực|ma xac nhan|mã xác nhận|smart ?otp|passcode|verification code)\\b"
     );
 
+    // Câu nhắc bảo mật gắn cuối tin giao dịch thật ("Không cung cấp mã OTP cho bất kỳ ai") -> không tính là tin OTP
+    private static final Pattern OTP_WARN_RE = Pattern.compile(
+            "(?iu)(?:không|khong|đừng|dung|never|do not)\\s[^.\\n]{0,20}(?:cung cấp|cung cap|chia sẻ|chia se|tiết lộ|tiet lo|gửi|gui|share|disclose)[^.\\n]{0,60}(?:otp|mã xác thực|ma xac thuc|mã xác nhận|ma xac nhan|passcode)"
+    );
+
+    static boolean isOtp(String s) {
+        return PURE_OTP_RE.matcher(OTP_WARN_RE.matcher(s).replaceAll(" ")).find();
+    }
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         try {
@@ -159,11 +168,11 @@ public class MaiNotificationListener extends NotificationListenerService {
             boolean money = MONEY.matcher(combined).find();
             if (!allowed && !isFinancialNotification(pkg, title, combined)) {
                 // có tiền mà bị bỏ qua -> ghi nhật ký để anh bấm "Luôn đọc app này" trong app
-                if (money && !PURE_OTP_RE.matcher(combined).find()) MaiStore.logSkip(this, pkg, title, text, "not_finance_app");
+                if (money && !isOtp(combined)) MaiStore.logSkip(this, pkg, title, text, "not_finance_app");
                 return;
             }
             if (!money) return;
-            if (PURE_OTP_RE.matcher(combined).find() && !STRICT_BANK_MSG_RE.matcher(combined).find()) return;
+            if (isOtp(combined) && !STRICT_BANK_MSG_RE.matcher(combined).find()) return;
 
             JSONObject o = new JSONObject();
             if (allowed) o.put("allowed", true);

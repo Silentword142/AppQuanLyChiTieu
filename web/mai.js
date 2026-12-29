@@ -667,6 +667,8 @@
 
   // ---------- Bộ lọc tin không phải giao dịch ----------
   var OTP_RE = /\b(otp|ma xac thuc|ma xac nhan|ma kich hoat|passcode|smart ?otp|ma giao dich la|ma bao mat)\b/;
+  // Câu nhắc bảo mật ngân hàng hay gắn cuối tin giao dịch thật: "Không cung cấp mã OTP cho bất kỳ ai"
+  var OTP_WARN_RE = /\b(?:khong|tuyet doi khong|dung|ko|never|do not)\b[^.\n]{0,20}\b(?:cung cap|chia se|tiet lo|gui|doc|share|disclose)\b[^.\n]{0,60}\b(?:otp|ma xac thuc|ma xac nhan|ma bao mat|passcode)\b/g;
   var PROMO_RE = /\b(uu dai|khuyen mai|giam gia|giam ngay|voucher|qua tang|hoan tien (len|toi) den|len den|chi tu|co hoi|trung thuong|mien phi|flash sale|sale\b|nhan ngay|tang ngay|dang ky ngay|mo the|vay tieu dung)\b/;
   var LOGIN_RE = /\b(dang nhap|login|thiet bi moi|doi mat khau|cap nhat ung dung|phien ban moi)\b/;
   var PENDING_RE = /\b(that bai|khong thanh cong|bi tu choi|da huy|failed|declined|dang xu ly|cho xu ly)\b/;
@@ -674,7 +676,7 @@
   var MOVE_RE = /\b(tk|stk|tai khoan|acc|account|the \*|the so|the tin dung|so du|sd|bien dong|ghi co|ghi no|trich no|chuyen tien|chuyen khoan|ck|nhan tien|nhan duoc|da nhan|vua nhan|da chuyen|vua chuyen|tu tk|den tk|nap tien|da nap|rut tien|thanh toan thanh cong|giao dich thanh cong|da thanh toan|vua thanh toan|quet the|hoan tien|ps|phat sinh|credit|debit|gd|giao dich)\b/;
   var HARD_REMIND_RE = /\b(nhac no|den han|sap den han|vui long thanh toan|han thanh toan|can thanh toan|thanh toan toi thieu|qua han)\b/;
   var SOFT_STATEMENT_RE = /\b(du no|sao ke|ky sao ke|chot sao ke)\b/;
-  var DONE_TX_BYPASS_RE = /\b(da thanh toan|thanh toan thanh cong|giao dich thanh cong|chuyen tien thanh cong|chuyen khoan thanh cong|da nhan|vua nhan|nhan duoc|da chuyen|vua chuyen|da nap|nap tien thanh cong|rut tien thanh cong|hoan tien thanh cong)\b|(?:\bthanh toan\b[^.\n]{0,60}\bthanh cong\b)|(?:\bchuyen(?: tien| khoan)?\b[^.\n]{0,60}\bthanh cong\b)|(?:\bnap(?: tien)?\b[^.\n]{0,60}\bthanh cong\b)/;
+  var DONE_TX_BYPASS_RE = /\b(da thanh toan|thanh toan thanh cong|giao dich thanh cong|chuyen tien thanh cong|chuyen khoan thanh cong|da nhan|vua nhan|nhan duoc|da chuyen|vua chuyen|da nap|nap tien thanh cong|rut tien thanh cong|hoan tien thanh cong)\b|(?:\b(?:thanh toan|giao dich|chuyen(?: tien| khoan)?|nap(?: tien)?)\b(?:[^.\n]|\.(?=\d)){0,80}\bthanh cong\b)/;
 
   function parse(input, opts) {
     opts = opts || {};
@@ -716,12 +718,15 @@
       cands.push(t);
     });
 
-    var isOtp = OTP_RE.test(lower);
+    var isOtp = OTP_RE.test(lower.replace(OTP_WARN_RE, " "));
     var isPromo = PROMO_RE.test(lower);
     var isLogin = LOGIN_RE.test(lower);
-    var doneBypass = DONE_TX_BYPASS_RE.test(lower);
+    var doneBypass = DONE_TX_BYPASS_RE.test(lower.replace(/\b(khong|chua) thanh cong\b/g, " "));
     var strongTxSignal = !!balanceTok || cands.some(function (c) { return c.sign; }) || /\b(so tien|ps|phat sinh|giao dich|bien dong so du|thanh toan thanh cong|da nhan|vua nhan|nhan duoc|da chuyen|vua chuyen|da nap|vua thanh toan|da thanh toan|hoan tien|chi tieu|thay doi|rut tien|quet the|ghi co|ghi no)\b/.test(lower) || doneBypass;
 
+    // Bị luật gạt ra nhưng có dấu hiệu tiền đã chạy thật -> báo để Gemini đọc lại lần hai thay vì mất hẳn
+    result.maybe = !isOtp && cands.length > 0 && isFinancialSource(input) &&
+      (!!balanceTok || cands.some(function (c) { return c.sign; }) || doneBypass);
     if (isOtp && !balanceTok) return Object.assign(result, { reason: "otp" });
     if (PENDING_RE.test(lower)) return Object.assign(result, { reason: "failed_or_pending" });
     if (HARD_REMIND_RE.test(lower) && !cands.some(function (c) { return c.sign; })) return Object.assign(result, { reason: "reminder" });
@@ -734,7 +739,7 @@
     var foreignMoney = FOREIGN_MONEY_RE.test(lower);
     if (!cands.length) return Object.assign(result, { reason: "no_amount", hasForeignMoney: foreignMoney });
     // Chỉ nhận tin có tiền chuyển đi/đến một tài khoản; tin có số tiền khác (đơn hàng, quảng cáo, hóa đơn...) bỏ qua
-    if (!opts.loose && !balanceTok && !cands.some(function (c) { return c.sign; }) && !extractAccount(lower) && !MOVE_RE.test(lower)) {
+    if (!opts.loose && !balanceTok && !cands.some(function (c) { return c.sign; }) && !extractAccount(lower) && !MOVE_RE.test(lower) && !doneBypass) {
       return Object.assign(result, { reason: "not_transfer" });
     }
 
@@ -755,7 +760,9 @@
       else if (/\b(giam|tru|ghi no|trich no|thanh toan|chuyen(?: khoan| tien)?|rut|debit|nap)\b[^0-9]{0,18}$/.test(pre2)) { type = "EXPENSE"; dirSource = "prefix"; }
     }
     if (!type) {
-      var w = directionFromWords(lower);
+      // bỏ phần quảng cáo gắn đuôi ("Ưu đãi hoàn tiền đến 10%") để không hiểu nhầm khoản chi thành khoản thu
+      var ad = lower.search(PROMO_RE);
+      var w = directionFromWords(ad > 0 ? lower.slice(0, ad) : lower);
       if (w) { type = w.type; dirSource = "words"; }
     }
     // Quẹt thẻ tại cửa hàng ("The *1234 giao dich ... tai NETFLIX") là khoản chi
